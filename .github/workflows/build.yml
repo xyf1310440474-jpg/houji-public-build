@@ -1413,6 +1413,15 @@ jobs:
             sed -i 's/CONFIG_ZRAM=m/CONFIG_ZRAM=y/g' "$CONFIG_FILE"
           fi
 
+          # 6.1（及 6.6）LZO-RLE/ZSTD 等默认算法项会残留，导致 lz4kd 补丁的
+          # 「default ZRAM_DEF_COMP_LZ4KD」被覆盖成 lzo。先清掉所有旧选择项，
+          # 再显式锁定 lz4kd，保证开机后 zram0 默认就是 lz4kd（运行时节点不可写）。
+          if [ "${{ inputs.kernel_version }}" != "5.10" ]; then
+            sed -i '/^CONFIG_ZRAM_DEF_COMP_/d' "$CONFIG_FILE"
+            echo "CONFIG_ZRAM_DEF_COMP_LZ4KD=y" >> "$CONFIG_FILE"
+            echo "[+] ZRAM 默认算法锁定 lz4kd"
+          fi
+
           if [ "${{ inputs.android_version }}" = "android14" ] || [ "${{ inputs.android_version }}" = "android15" ] || [ "${{ inputs.android_version }}" = "android16" ] || [ "${{ inputs.android_version }}" = "android17" ]; then
             sed -i 's/"drivers\/block\/zram\/zram\.ko",//g; s/"mm\/zsmalloc\.ko",//g' "$KERNEL_ROOT/common/modules.bzl"
           fi
