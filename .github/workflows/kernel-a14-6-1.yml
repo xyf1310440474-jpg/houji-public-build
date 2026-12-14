@@ -262,9 +262,14 @@ jobs:
           # - sub_level: "176"
           #   os_patch_level: "2026-09"
           # X/lts = 跟随 AOSP 6.1-lts 最新；update-data.yml 要求必须存在且唯一
-          - sub_level: "X"
-            os_patch_level: "lts"
-            display_sub: "157"
+          # 固定 157：memcomp/zram 补丁按 6.1.157 基线生成，必须锁版本
+          - sub_level: "157"
+            os_patch_level: "2025-12"
+
+          # 补丁基线锁 157，X/lts 暂不使用（启用会让每次构建多跑一个 job）
+          # - sub_level: "X"
+            #   os_patch_level: "lts"
+            #   display_sub: "157"
     uses: ./.github/workflows/build.yml
     secrets: inherit
     with:
