@@ -173,8 +173,21 @@ perf_io() {
     _q="$_dk/queue"
     log perf "主盘 $_dk"
 
-    _s=$(perf_pick_sched "$_dk")
-    [ -n "$_s" ] && _perf_set "$_q/scheduler" "$_s" "scheduler"
+    # I/O 调度器档位：auto=按原逻辑挑（none 优先）；其它=强制指定（bfq/mq-deadline/kyber/none）
+    _io_prof=$(cfg IO_SCHEDULER auto)
+    case "$_io_prof" in
+        auto) _s=$(perf_pick_sched "$_dk") ;;
+        bfq|mq-deadline|kyber|none) _s="$_io_prof" ;;
+        *) log perf "SKIP IO_SCHEDULER（未知档位: $_io_prof，回退 auto）"; _s=$(perf_pick_sched "$_dk") ;;
+    esac
+    if [ -n "$_s" ]; then
+        # 指定档位时必须确认节点真的支持，否则写进去 EINVAL
+        _avail=$(tr -d '\n' < "$_q/scheduler" 2>/dev/null)
+        case " $_avail " in
+            *"$_s"*) _perf_set "$_q/scheduler" "$_s" "scheduler" ;;
+            *) log perf "SKIP scheduler=$_s（本机不可用，可用: $_avail）" ;;
+        esac
+    fi
 
     # UFS 4.0 顺序读很吃预读；128K 太保守，512K 是移动端常用折中
     _perf_set "$_q/read_ahead_kb" 512 "read_ahead_kb"
@@ -232,6 +245,36 @@ perf_mem() {
     fi
 }
 
+perf_power() {  # 休眠/唤醒相关（v1.10 新增）
+    # 冻结超时：HyperOS 原厂 20 秒，改 1 秒让后台更快进入冻结，省电且加快切换
+    [ "$(cfg ENABLE_FREEZE_TUNE 1)" = "1" ] || { log perf "SKIP 冻结超时优化（ENABLE_FREEZE_TUNE=0）"; return 0; }
+    _ft=$(cfg FREEZE_TIMEOUT_MS 1000)
+    case "$_ft" in ''|*[!0-9]*) log perf "SKIP freeze_timeout（配置非法: $_ft）"; return 0 ;; esac
+    # 下限保护：低于 200ms 可能导致正常挂起被误判
+    [ "$_ft" -ge 200 ] || { log perf "SKIP freeze_timeout（$_ft < 200ms 不安全）"; return 0; }
+    _perf_set "/sys/power/pm_freeze_timeout" "$_ft" "pm_freeze_timeout"
+}
+
+perf_f2fs() {  # F2FS 后台 GC 低优先级（v1.10 新增）
+    [ "$(cfg ENABLE_F2FS_GC 1)" = "1" ] || { log perf "SKIP F2FS GC 优化（ENABLE_F2FS_GC=0）"; return 0; }
+    _n=0
+    for _mp in /sys/fs/f2fs/*; do
+        [ -d "$_mp" ] || continue
+        [ -e "$_mp/gc_idle" ] || continue
+        _n=$((_n + 1))
+        # gc_idle=1 = 后台 GC 走低成本路径，不抢前台 IO
+        _perf_set "$_mp/gc_idle" 1 "gc_idle($(basename "$_mp"))"
+        # 无 GC 需求时休眠更久（原厂 300000ms，保持不动除非配置指定）
+        _sleep_ms=$(cfg F2FS_GC_SLEEP_MS 0)
+        case "$_sleep_ms" in
+            ''|*[!0-9]*) ;;
+            0) ;;
+            *) _perf_set "$_mp/gc_no_gc_sleep_time" "$_sleep_ms" "gc_no_gc_sleep_time($(basename "$_mp"))" ;;
+        esac
+    done
+    [ "$_n" -gt 0 ] && log perf "F2FS GC: 已处理 $_n 个分区" || log perf "SKIP F2FS GC（未找到 f2fs 分区）"
+}
+
 perf_net() {
     _pd="$PROC_SYS/net"
     # 只有内核真的编了 BBR 才切，否则写进去也是失败
@@ -265,6 +308,8 @@ apply_perf() {
     log perf "==== apply start ===="
     perf_io
     perf_mem
+    perf_power
+    perf_f2fs
     perf_net
     printf '%s %s\n' "$_PERF_OK" "$_PERF_TOTAL" > "$STATE/.perf_n" 2>/dev/null
     log perf "==== apply done ok=$_PERF_OK skip=$_PERF_SKIP total=$_PERF_TOTAL ===="
