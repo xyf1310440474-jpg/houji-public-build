@@ -1,0 +1,547 @@
+diff --git a/include/kunit/resource.h b/include/kunit/resource.h
+index cf6fb8f2ac1bd15d9a8526cf954c04b8c7fde3be..9377d128962951c3d64872d2cf976ff189685b3e 100644
+--- a/include/kunit/resource.h
++++ b/include/kunit/resource.h
+@@ -387,4 +387,13 @@ static inline int kunit_destroy_named_resource(struct kunit *test,
+  */
+ void kunit_remove_resource(struct kunit *test, struct kunit_resource *res);
+ 
++/* A 'deferred action' function to be used with kunit_add_action. */
++typedef void (kunit_action_t)(void *);
++
++int kunit_add_action(struct kunit *test, kunit_action_t *action, void *ctx);
++int kunit_add_action_or_reset(struct kunit *test, kunit_action_t *action,
++			      void *ctx);
++void kunit_remove_action(struct kunit *test, kunit_action_t *action, void *ctx);
++void kunit_release_action(struct kunit *test, kunit_action_t *action, void *ctx);
++
+ #endif /* _KUNIT_RESOURCE_H */
+diff --git a/include/kunit/static_stub.h b/include/kunit/static_stub.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..101a110539a033dd463ceeae815c1e34649077a9
+--- /dev/null
++++ b/include/kunit/static_stub.h
+@@ -0,0 +1,57 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * KUnit function redirection (static stubbing) API.
++ *
++ * Copyright (C) 2022, Google LLC.
++ * Author: David Gow <davidgow@google.com>
++ *
++ * Backport of the upstream 6.6 interface.  The upstream version routes the
++ * lookup through kunit_hooks; this tree has no hook table, so the lookup
++ * calls kunit_get_static_stub_address() directly.
++ */
++#ifndef _KUNIT_STATIC_STUB_H
++#define _KUNIT_STATIC_STUB_H
++
++#if !IS_ENABLED(CONFIG_KUNIT)
++
++/* If CONFIG_KUNIT is not enabled, these stubs quietly disappear. */
++#define KUNIT_STATIC_STUB_REDIRECT(real_fn_name, args...) do {} while (0)
++
++#else
++
++#include <kunit/test.h>
++#include <kunit/test-bug.h>
++
++#include <linux/compiler.h>
++#include <linux/sched.h>
++
++#define KUNIT_STATIC_STUB_REDIRECT(real_fn_name, args...)		\
++do {									\
++	typeof(&real_fn_name) replacement;				\
++	struct kunit *current_test = kunit_get_current_test();		\
++									\
++	if (likely(!current_test))					\
++		break;							\
++									\
++	replacement = kunit_get_static_stub_address(current_test,	\
++						    &real_fn_name);	\
++									\
++	if (unlikely(replacement))					\
++		return replacement(args);				\
++} while (0)
++
++void *kunit_get_static_stub_address(struct kunit *test, void *real_fn_addr);
++
++void __kunit_activate_static_stub(struct kunit *test,
++				  void *real_fn_addr,
++				  void *replacement_addr);
++
++#define kunit_activate_static_stub(test, real_fn_addr, replacement_addr) do {	\
++	typecheck_fn(typeof(&real_fn_addr), replacement_addr);			\
++	__kunit_activate_static_stub(test, real_fn_addr, replacement_addr);	\
++} while (0)
++
++void kunit_deactivate_static_stub(struct kunit *test, void *real_fn_addr);
++
++#endif
++#endif
+diff --git a/include/kunit/test-bug.h b/include/kunit/test-bug.h
+index 5fc58081d511162db586b868caa4697547ef2bb2..d6c76fd23852853ba4cafb3a9d7bb19c92a28e86 100644
+--- a/include/kunit/test-bug.h
++++ b/include/kunit/test-bug.h
+@@ -9,6 +9,27 @@
+ #ifndef _KUNIT_TEST_BUG_H
+ #define _KUNIT_TEST_BUG_H
+ 
++struct kunit;
++
++#if IS_ENABLED(CONFIG_KUNIT)
++#include <linux/sched.h>
++
++/*
++ * 6.6 backport: the current test is tracked in task_struct so that code
++ * running in the test task can find it without any global state.
++ * lib/kunit/test.c already maintains current->kunit_test.
++ */
++static inline struct kunit *kunit_get_current_test(void)
++{
++	return current->kunit_test;
++}
++#else
++static inline struct kunit *kunit_get_current_test(void)
++{
++	return NULL;
++}
++#endif
++
+ #define kunit_fail_current_test(fmt, ...) \
+ 	__kunit_fail_current_test(__FILE__, __LINE__, fmt, ##__VA_ARGS__)
+ 
+diff --git a/include/kunit/test.h b/include/kunit/test.h
+index ebcdbddf8344de579bc5acce64433a5194ce64ce..ff49694e1312a7da0f8eb941b16baa2a332ce3b6 100644
+--- a/include/kunit/test.h
++++ b/include/kunit/test.h
+@@ -369,6 +369,23 @@ static inline void *kunit_kcalloc(struct kunit *test, size_t n, size_t size, gfp
+ 	return kunit_kmalloc_array(test, n, size, gfp | __GFP_ZERO);
+ }
+ 
++/**
++ * kunit_vm_mmap() - Allocate KUnit-tracked vm_mmap() area
++ * @test: The test context object.
++ * @file: struct file pointer to map from, if any
++ * @addr: desired address, if any
++ * @len: how many bytes to allocate
++ * @prot: mmap PROT_* bits
++ * @flag: mmap flags
++ * @offset: offset into @file to start mapping from.
++ *
++ * See vm_mmap() for more information.
++ */
++unsigned long kunit_vm_mmap(struct kunit *test, struct file *file,
++			    unsigned long addr, unsigned long len,
++			    unsigned long prot, unsigned long flag,
++			    unsigned long offset);
++
+ void kunit_cleanup(struct kunit *test);
+ 
+ void __printf(2, 3) kunit_log_append(char *log, const char *fmt, ...);
+@@ -698,6 +715,30 @@ do {									       \
+ 				 fmt,					       \
+ 				 ##__VA_ARGS__)
+ 
++/*
++ * 6.6 backport.  Upstream formats the differing bytes with a hexdump; this
++ * tree only has the binary/pointer assertion helpers, so these report the
++ * memcmp() result and let the test author print context.  Semantics match:
++ * KUNIT_EXPECT_TRUE(test, !memcmp(left, right, size)).
++ */
++#define KUNIT_EXPECT_MEMEQ_MSG(test, left, right, size, fmt, ...)	       \
++	KUNIT_EXPECT_TRUE_MSG(test,					       \
++			      !memcmp((left), (right), (size)),		       \
++			      fmt,					       \
++			      ##__VA_ARGS__)
++
++#define KUNIT_EXPECT_MEMEQ(test, left, right, size) \
++	KUNIT_EXPECT_MEMEQ_MSG(test, left, right, size, NULL)
++
++#define KUNIT_EXPECT_MEMNEQ_MSG(test, left, right, size, fmt, ...)	       \
++	KUNIT_EXPECT_TRUE_MSG(test,					       \
++			      memcmp((left), (right), (size)) != 0,	       \
++			      fmt,					       \
++			      ##__VA_ARGS__)
++
++#define KUNIT_EXPECT_MEMNEQ(test, left, right, size) \
++	KUNIT_EXPECT_MEMNEQ_MSG(test, left, right, size, NULL)
++
+ /**
+  * KUNIT_EXPECT_FALSE() - Makes a test failure when the expression is not false.
+  * @test: The test context object.
+diff --git a/lib/kunit/Makefile b/lib/kunit/Makefile
+index 29aff6562b42f5d82eb8ed526b5a008ab272ea04..7f458535cdcce8f3bc6bc8c5f635345d04a983a4 100644
+--- a/lib/kunit/Makefile
++++ b/lib/kunit/Makefile
+@@ -2,8 +2,10 @@ obj-$(CONFIG_KUNIT) +=			kunit.o
+ 
+ kunit-objs +=				test.o \
+ 					resource.o \
++					static_stub.o \
+ 					string-stream.o \
+ 					assert.o \
++					user_alloc.o \
+ 					try-catch.o \
+ 					executor.o
+ 
+diff --git a/lib/kunit/resource.c b/lib/kunit/resource.c
+index c414df922f341f0dd191fe7082bc9df28578cf86..94f819c0f5fea632e814e2b71bccb2e6ca8c2e40 100644
+--- a/lib/kunit/resource.c
++++ b/lib/kunit/resource.c
+@@ -10,6 +10,109 @@
+ #include <kunit/test.h>
+ #include <linux/kref.h>
+ 
++/*
++ * Deferred actions (6.6 backport).  Kept at the end of this file so the
++ * resource lookup helpers above stay untouched.
++ */
++struct kunit_action_ctx {
++	struct kunit_resource res;
++	kunit_action_t *func;
++	void *ctx;
++};
++
++static void __kunit_action_free(struct kunit_resource *res)
++{
++	struct kunit_action_ctx *action_ctx =
++		container_of(res, struct kunit_action_ctx, res);
++
++	action_ctx->func(action_ctx->ctx);
++}
++
++int kunit_add_action(struct kunit *test, void (*action)(void *), void *ctx)
++{
++	struct kunit_action_ctx *action_ctx;
++
++	KUNIT_ASSERT_NOT_NULL_MSG(test, action, "Tried to action a NULL function!");
++
++	action_ctx = kzalloc(sizeof(*action_ctx), GFP_KERNEL);
++	if (!action_ctx)
++		return -ENOMEM;
++
++	action_ctx->func = action;
++	action_ctx->ctx = ctx;
++
++	action_ctx->res.should_kfree = true;
++	/* As init is NULL, this cannot fail. */
++	__kunit_add_resource(test, NULL, __kunit_action_free,
++			     &action_ctx->res, action_ctx);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(kunit_add_action);
++
++int kunit_add_action_or_reset(struct kunit *test, void (*action)(void *),
++			      void *ctx)
++{
++	int res = kunit_add_action(test, action, ctx);
++
++	if (res)
++		action(ctx);
++	return res;
++}
++EXPORT_SYMBOL_GPL(kunit_add_action_or_reset);
++
++static bool __kunit_action_match(struct kunit *test,
++				struct kunit_resource *res, void *match_data)
++{
++	struct kunit_action_ctx *match_ctx =
++		(struct kunit_action_ctx *)match_data;
++	struct kunit_action_ctx *res_ctx =
++		container_of(res, struct kunit_action_ctx, res);
++
++	/* Make sure this is a free function. */
++	if (res->free != __kunit_action_free)
++		return false;
++
++	/* Both the function and context data should match. */
++	return (match_ctx->func == res_ctx->func) &&
++	       (match_ctx->ctx == res_ctx->ctx);
++}
++
++void kunit_remove_action(struct kunit *test, kunit_action_t *action, void *ctx)
++{
++	struct kunit_action_ctx match_ctx;
++	struct kunit_resource *res;
++
++	match_ctx.func = action;
++	match_ctx.ctx = ctx;
++
++	res = kunit_find_resource(test, __kunit_action_match, &match_ctx);
++	if (res) {
++		/* Remove the free function so we don't run the action. */
++		res->free = NULL;
++		kunit_remove_resource(test, res);
++		kunit_put_resource(res);
++	}
++}
++EXPORT_SYMBOL_GPL(kunit_remove_action);
++
++void kunit_release_action(struct kunit *test, kunit_action_t *action, void *ctx)
++{
++	struct kunit_action_ctx match_ctx;
++	struct kunit_resource *res;
++
++	match_ctx.func = action;
++	match_ctx.ctx = ctx;
++
++	res = kunit_find_resource(test, __kunit_action_match, &match_ctx);
++	if (res) {
++		kunit_remove_resource(test, res);
++		/* We have to put() this here, else free won't be called. */
++		kunit_put_resource(res);
++	}
++}
++EXPORT_SYMBOL_GPL(kunit_release_action);
++
+ /*
+  * Used for static resources and when a kunit_resource * has been created by
+  * kunit_alloc_resource().  When an init function is supplied, @data is passed
+diff --git a/lib/kunit/static_stub.c b/lib/kunit/static_stub.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b7554dedd2036d75a1f725829860affa1ef27b9
+--- /dev/null
++++ b/lib/kunit/static_stub.c
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * KUnit function redirection (static stubbing) API.
++ *
++ * Copyright (C) 2022, Google LLC.
++ * Author: David Gow <davidgow@google.com>
++ *
++ * Backport of the upstream 6.6 implementation, without the hook table.
++ */
++
++#include <kunit/test.h>
++#include <kunit/static_stub.h>
++
++/* Context for a static stub. This is stored in the resource data. */
++struct kunit_static_stub_ctx {
++	void *real_fn_addr;
++	void *replacement_addr;
++};
++
++static void __kunit_static_stub_resource_free(struct kunit_resource *res)
++{
++	kfree(res->data);
++}
++
++/* Matching function for kunit_find_resource(). match_data is real_fn_addr. */
++static bool __kunit_static_stub_resource_match(struct kunit *test,
++						struct kunit_resource *res,
++						void *match_real_fn_addr)
++{
++	/* This pointer is only valid if res is a static stub resource. */
++	struct kunit_static_stub_ctx *ctx = res->data;
++
++	/* Make sure the resource is a static stub resource. */
++	if (res->free != &__kunit_static_stub_resource_free)
++		return false;
++
++	return ctx->real_fn_addr == match_real_fn_addr;
++}
++
++void *kunit_get_static_stub_address(struct kunit *test, void *real_fn_addr)
++{
++	struct kunit_resource *res;
++	struct kunit_static_stub_ctx *ctx;
++	void *replacement_addr;
++
++	res = kunit_find_resource(test,
++				  __kunit_static_stub_resource_match,
++				  real_fn_addr);
++
++	if (!res)
++		return NULL;
++
++	ctx = res->data;
++	replacement_addr = ctx->replacement_addr;
++	kunit_put_resource(res);
++	return replacement_addr;
++}
++EXPORT_SYMBOL_GPL(kunit_get_static_stub_address);
++
++void kunit_deactivate_static_stub(struct kunit *test, void *real_fn_addr)
++{
++	struct kunit_resource *res;
++
++	KUNIT_ASSERT_PTR_NE_MSG(test, real_fn_addr, NULL,
++				"Tried to deactivate a NULL stub.");
++
++	/* Look up the existing stub for this function. */
++	res = kunit_find_resource(test,
++				  __kunit_static_stub_resource_match,
++				  real_fn_addr);
++
++	/* Error out if the stub doesn't exist. */
++	KUNIT_ASSERT_PTR_NE_MSG(test, res, NULL,
++				"Tried to deactivate a nonexistent stub.");
++
++	/* Free the stub. We 'put' twice, as we got a reference
++	 * from kunit_find_resource()
++	 */
++	kunit_remove_resource(test, res);
++	kunit_put_resource(res);
++}
++EXPORT_SYMBOL_GPL(kunit_deactivate_static_stub);
++
++void __kunit_activate_static_stub(struct kunit *test,
++				  void *real_fn_addr,
++				  void *replacement_addr)
++{
++	struct kunit_static_stub_ctx *ctx;
++	struct kunit_resource *res;
++
++	KUNIT_ASSERT_PTR_NE_MSG(test, real_fn_addr, NULL,
++				"Tried to activate a stub for function NULL");
++
++	/* If the replacement address is NULL, deactivate the stub. */
++	if (!replacement_addr) {
++		kunit_deactivate_static_stub(test, real_fn_addr);
++		return;
++	}
++
++	/* Look up any existing stubs for this function, and replace them. */
++	res = kunit_find_resource(test,
++				  __kunit_static_stub_resource_match,
++				  real_fn_addr);
++	if (res) {
++		ctx = res->data;
++		ctx->replacement_addr = replacement_addr;
++
++		/* We got an extra reference from find_resource(), so put it. */
++		kunit_put_resource(res);
++	} else {
++		ctx = kmalloc(sizeof(*ctx), GFP_KERNEL);
++		KUNIT_ASSERT_NOT_ERR_OR_NULL(test, ctx);
++		ctx->real_fn_addr = real_fn_addr;
++		ctx->replacement_addr = replacement_addr;
++		kunit_alloc_resource(test, NULL,
++				     &__kunit_static_stub_resource_free,
++				     GFP_KERNEL, ctx);
++	}
++}
++EXPORT_SYMBOL_GPL(__kunit_activate_static_stub);
+diff --git a/lib/kunit/user_alloc.c b/lib/kunit/user_alloc.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..451c8c900642f4172b5f51b73ec2eb54f8494669
+--- /dev/null
++++ b/lib/kunit/user_alloc.c
+@@ -0,0 +1,114 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * KUnit userspace memory allocation resource management.
++ *
++ * Backported from Linux 6.14 lib/kunit/user_alloc.c for the 6.1 memcomp
++ * KUnit tests: the test kthread has no mm, so a temporary one is attached
++ * for the lifetime of the test.
++ */
++#include <kunit/resource.h>
++#include <kunit/test.h>
++#include <linux/kthread.h>
++#include <linux/mm.h>
++#include <linux/sched/signal.h>
++
++struct kunit_vm_mmap_resource {
++	unsigned long addr;
++	size_t size;
++};
++
++/* vm_mmap() arguments */
++struct kunit_vm_mmap_params {
++	struct file *file;
++	unsigned long addr;
++	unsigned long len;
++	unsigned long prot;
++	unsigned long flag;
++	unsigned long offset;
++};
++
++/* Create and attach a new mm if it doesn't already exist. */
++static int kunit_attach_mm(void)
++{
++	struct mm_struct *mm;
++
++	if (current->mm)
++		return 0;
++
++	/* arch_pick_mmap_layout() is only sane with MMU systems. */
++	if (!IS_ENABLED(CONFIG_MMU))
++		return -EINVAL;
++
++	mm = mm_alloc();
++	if (!mm)
++		return -ENOMEM;
++
++	/* Define the task size. */
++	mm->task_size = TASK_SIZE;
++
++	/* Make sure we can allocate new VMAs. */
++	arch_pick_mmap_layout(mm, &current->signal->rlim[RLIMIT_STACK]);
++
++	/* Attach the mm. It will be cleaned up when the process dies. */
++	kthread_use_mm(mm);
++
++	return 0;
++}
++
++static int kunit_vm_mmap_init(struct kunit_resource *res, void *context)
++{
++	struct kunit_vm_mmap_params *p = context;
++	struct kunit_vm_mmap_resource vres;
++	int ret;
++
++	ret = kunit_attach_mm();
++	if (ret)
++		return ret;
++
++	vres.size = p->len;
++	vres.addr = vm_mmap(p->file, p->addr, p->len, p->prot, p->flag, p->offset);
++	if (!vres.addr)
++		return -ENOMEM;
++	res->data = kmemdup(&vres, sizeof(vres), GFP_KERNEL);
++	if (!res->data) {
++		vm_munmap(vres.addr, vres.size);
++		return -ENOMEM;
++	}
++
++	return 0;
++}
++
++static void kunit_vm_mmap_free(struct kunit_resource *res)
++{
++	struct kunit_vm_mmap_resource *vres = res->data;
++
++	/*
++	 * This runs from the test monitoring process, after the test's mm has
++	 * been torn down; only the bookkeeping needs freeing.
++	 */
++	kfree(vres);
++	res->data = NULL;
++}
++
++unsigned long kunit_vm_mmap(struct kunit *test, struct file *file,
++			    unsigned long addr, unsigned long len,
++			    unsigned long prot, unsigned long flag,
++			    unsigned long offset)
++{
++	struct kunit_vm_mmap_params params = {
++		.file = file,
++		.addr = addr,
++		.len = len,
++		.prot = prot,
++		.flag = flag,
++		.offset = offset,
++	};
++	struct kunit_vm_mmap_resource *vres;
++
++	vres = kunit_alloc_resource(test, kunit_vm_mmap_init, kunit_vm_mmap_free,
++				    GFP_KERNEL, &params);
++	if (vres)
++		return vres->addr;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(kunit_vm_mmap);

@@ -1,0 +1,874 @@
+#!/system/bin/sh
+# houji-bore tweaks 统一入口。所有子功能共用一个模块、一个配置、一套日志。
+#
+#   tweaks status / apply / bore / gpu / thermal / set / log / restore
+# 守护进程也从这里拉起：tweaks __daemon gpu|thermal
+
+SELF_DIR=${0%/*}
+case "$SELF_DIR" in
+    /*) ;;
+    *) SELF_DIR="$(pwd)/$SELF_DIR" ;;
+esac
+MODDIR=$(cd "$SELF_DIR/.." 2>/dev/null && pwd)
+[ -f "$MODDIR/module.prop" ] || MODDIR=/data/adb/modules/houji_tweaks
+
+. "$MODDIR/lib/common.sh"
+. "$MODDIR/lib/susfs.sh"
+. "$MODDIR/lib/bore.sh"
+. "$MODDIR/lib/gpu.sh"
+. "$MODDIR/lib/thermal.sh"
+. "$MODDIR/lib/perf.sh"
+. "$MODDIR/lib/zram.sh"
+. "$MODDIR/lib/info.sh"
+. "$MODDIR/lib/freq.sh"
+. "$MODDIR/lib/smart.sh"
+
+# ---- 守护进程内部入口（由 daemon_start 拉起，不走用户交互）----
+if [ "${1:-}" = __daemon ]; then
+    shift
+    # 自己写 pid：父进程的 $! 在 setsid 场景下可能指向已退出的中间进程
+    if [ -n "${HOUJI_PIDFILE:-}" ]; then
+        printf '%s\n' "$$" > "$HOUJI_PIDFILE" 2>/dev/null
+        HOUJI_PIDFILE=
+        export HOUJI_PIDFILE
+    fi
+    case "${1:-}" in
+        gpu)     load_conf; gpu_daemon ;;
+        thermal) load_conf; thermal_daemon ;;
+        info)    load_conf; info_daemon ;;
+        freq)      load_conf; freq_daemon ;;
+        smart)     load_conf; aether_daemon ;;
+        *)       echo "unknown daemon: ${1:-}" >&2; exit 2 ;;
+    esac
+    exit 0
+fi
+
+load_conf
+
+usage() {
+    cat <<EOF
+houji-bore tweaks ${MODULE_VER:-?}
+
+  tweaks status              全量状态（内核/GPU/温控/BORE/zram/配置自证）
+  tweaks apply               按 config.conf 重新应用全部子功能
+  tweaks bore                重新应用 BORE 上游默认参数
+  tweaks gpu on|off          开关 GPU 场景守护
+  tweaks gpu floor <MHz>|auto|adaptive  设地板；adaptive=按 GPU 占用率闭环调档
+  tweaks gpu status          只看 GPU
+  tweaks thermal status      只看温控
+  tweaks thermal limit <C>   设置温度阈值
+  tweaks perf status         只看性能调优（UFS I/O / 内存 / TCP）
+  tweaks freq status           查看 CPU 内联调频状态
+  tweaks freq profile <档位>   切换档位 default|powersave|balance|performance|fast
+                               default=系统默认(不干预)，等同原来的关
+  tweaks freq apply|restore    立即应用 / 还原原厂
+  tweaks freq game|normal      手动进/出游戏态（测试用）
+  tweaks freq tl [game|restore]查看/手动写入/还原 target_loads 曲线（测试用）
+  tweaks freq daemon           手动启动 freq 守护（一般不用）
+  tweaks memcomp status      查看 memcomp 压缩池状态与当前压缩器
+  tweaks memcomp set <lz4|zstd>  热切 memcomp 压缩器（失败回读校验）
+  tweaks f2fs-gc              v1.3: 触发 f2fs 紧急 GC 30 秒后恢复（建议息屏时用）
+  tweaks set <KEY> <VALUE>   改配置项（自动写入 config.conf）
+  tweaks feature <名> <0|1>  单功能开关: susfs|bore|gpu|thermal|info|perf|memcomp|freq|targetloads（改配置并立即生效）
+                              freq 请用 freq profile default|... 切换（档位即开关）
+  tweaks json               机器可读全量状态（含探测，慢）
+  tweaks fast              轻量状态（WebUI 轮询用，只读文件+少量节点）
+  tweaks config              打印当前配置
+  tweaks log [feature]       看日志: main|susfs|bore|gpu|thermal|info
+  tweaks restore             停止守护并把 GPU/BORE 恢复默认
+  tweaks restart             重启两个守护进程
+EOF
+}
+
+need_root() { [ "$(id -u 2>/dev/null)" = 0 ] || { echo "需要 root"; exit 1; }; }
+
+cmd_apply() {
+    echo "== 应用配置 =="
+    if [ "$(cfg ENABLE_SUSFS 1)" = 1 ]; then
+        echo "[1/7] SUSFS"; apply_susfs || echo "  ! SUSFS 失败，见 tweaks log susfs"
+    else
+        echo "[1/7] SUSFS 已关闭"
+    fi
+    if [ "$(cfg BORE_PROFILE default)" != default ]; then
+        echo "[2/7] BORE $(cfg BORE_PROFILE default)"; apply_bore "$(cfg BORE_PROFILE default)" || echo "  ! BORE 失败"
+    else
+        echo "[2/7] BORE 系统默认（不覆盖内核调度）"
+    fi
+    if [ "$(cfg ENABLE_GPU 0)" = 1 ]; then
+        echo "[3/7] GPU 守护"; daemon_start gpu sh "$MODDIR/bin/tweaks" __daemon gpu || echo "  ! GPU 守护启动失败"
+    else
+        echo "[3/7] GPU 已关闭"; daemon_stop gpu; gpu_restore
+    fi
+    if [ "$(cfg ENABLE_THERMAL 1)" = 1 ]; then
+        echo "[4/7] 温控守护"; daemon_start thermal sh "$MODDIR/bin/tweaks" __daemon thermal || echo "  ! 温控守护启动失败"
+    else
+        echo "[4/7] 温控已关闭"; daemon_stop thermal; rm -f "$STATE/thermal_ceiling"
+    fi
+    if [ "$(cfg ENABLE_PERF 0)" = 1 ]; then
+        echo "[5/7] 性能调优"; apply_perf || echo "  ! 没有可写的调优节点"
+    else
+        echo "[5/7] 性能调优已关闭"
+    fi
+    if [ "$(cfg MEMCOMP_COMPRESSOR default)" != default ]; then
+        echo "[6/7] memcomp 压缩器 $(cfg MEMCOMP_COMPRESSOR default)"; memcomp_switch "$(cfg MEMCOMP_COMPRESSOR default)" || echo "  ! memcomp 切换失败，见 log"
+    else
+        echo "[6/7] memcomp 未接管（当前 $(memcomp_current 2>/dev/null || echo 内核默认)）"
+    fi
+    if [ "$(cfg FREQ_PROFILE default)" != default ]; then
+        echo "[8/8] CPU 内联调频 $(cfg FREQ_PROFILE default) 档守护"; daemon_start freq sh "$MODDIR/bin/tweaks" __daemon freq || echo "  ! freq 守护启动失败"
+    else
+        echo "[8/8] CPU 内联调频系统默认（不干预）"; daemon_stop freq; freq_restore
+    fi
+    echo "完成。tweaks status 查看效果。"
+}
+
+# 单功能开关：改配置 + 只应用这一个功能，不重跑其它（WebUI 的每个开关走这里）
+#
+# 铁律：配置值必须和「实际生效状态」一致。
+# 原来的写法是「先 conf_set 1，再试应用，失败 return 1」——配置留在 1，
+# UI 收到非 0 就把开关拨回去，下一轮轮询又按配置 1 拨回来，开关来回跳，
+# 用户看到的就是「开了自己关掉」。所以失败必须把配置一起回滚。
+cmd_feature() {
+    _f=${1:-}; _v=${2:-}
+    case "$_f:$_v" in
+        susfs:1)
+            if apply_susfs; then
+                conf_set ENABLE_SUSFS 1
+                echo "SUSFS 伪装已下发"
+            else
+                conf_set ENABLE_SUSFS 0
+                echo "SUSFS 下发失败：$(tail -n 1 "$LOG_DIR/susfs.log" 2>/dev/null)"
+                return 1
+            fi ;;
+        susfs:0)
+            conf_set ENABLE_SUSFS 0
+            echo "SUSFS 已关闭：当前进程不受影响，重启后不再下发" ;;
+        bore:1)
+            # 兼容旧入口：档位即开关。当前是 default 才落 upstream，避免覆盖已选档。
+            _bp=$(cfg BORE_PROFILE default)
+            [ "$_bp" = default ] && _bp=upstream
+            if apply_bore "$_bp"; then
+                conf_set BORE_PROFILE "$_bp"
+                echo "BORE 已启用（$_bp）"
+            else
+                echo "无 sched_burst_* 节点，内核未编 CONFIG_SCHED_BORE"
+                return 1
+            fi ;;
+        bore:0)
+            # 兼容旧入口：切回系统默认，不再覆盖内核调度
+            conf_set BORE_PROFILE default
+            echo "BORE 已切回系统默认（停止覆盖内核调度参数）" ;;
+        gpu:1)
+            # 游戏名单来自 threads.conf 游戏段（GPU_GAME_PKGS 为旧兼容，二者有一即可）
+            _hasgame=0
+            [ -n "$(cfg GPU_GAME_PKGS '')" ] && _hasgame=1
+            if [ -r /data/adb/houji-tweaks/threads.conf ]; then
+                awk '/游戏/{g=1;next}/日用/{g=0}g && /^com\./{found=1;exit}END{exit(found?0:1)}' /data/adb/houji-tweaks/threads.conf && _hasgame=1
+            fi
+            [ "$_hasgame" = 1 ] || { echo "请先在 threads.conf 的游戏段添加游戏包名"; return 3; }
+            gpu_present || { echo "无 kgsl 节点"; return 1; }
+            if daemon_start gpu sh "$MODDIR/bin/tweaks" __daemon gpu; then
+                conf_set ENABLE_GPU 1
+                echo "GPU 场景守护已启动"
+            else
+                conf_set ENABLE_GPU 0
+                echo "GPU 守护启动失败：$(tail -n 1 "$LOG_DIR/gpu.log" 2>/dev/null)"
+                return 1
+            fi ;;
+        gpu:0)
+            conf_set ENABLE_GPU 0; daemon_stop gpu; gpu_restore
+            echo "GPU 守护已停止，已恢复原厂节点" ;;
+        thermal:1)
+            if daemon_start thermal sh "$MODDIR/bin/tweaks" __daemon thermal; then
+                conf_set ENABLE_THERMAL 1
+                echo "温控守护已启动"
+            else
+                conf_set ENABLE_THERMAL 0
+                echo "温控守护启动失败：$(tail -n 1 "$LOG_DIR/thermal.log" 2>/dev/null)"
+                return 1
+            fi ;;
+        thermal:0)
+            conf_set ENABLE_THERMAL 0; daemon_stop thermal; rm -f "$STATE/thermal_ceiling" 2>/dev/null
+            echo "温控守护已停止" ;;
+        info:1) conf_set ENABLE_INFO 1; echo "状态面板已开启" ;;
+        info:0) conf_set ENABLE_INFO 0; echo "状态面板已关闭" ;;
+        perf:1)
+            if apply_perf; then
+                conf_set ENABLE_PERF 1
+                _pok=""; _ptot=""
+                if [ -r "$STATE/.perf_n" ]; then
+                    IFS=' ' read -r _pok _ptot < "$STATE/.perf_n" 2>/dev/null
+                fi
+                echo "性能调优已应用（${_pok:-?}/${_ptot:-?} 项生效）"
+            else
+                conf_set ENABLE_PERF 0
+                echo "没有可写的调优节点，已回滚"
+                return 1
+            fi ;;
+        perf:0)
+            conf_set ENABLE_PERF 0
+            echo "性能调优已关闭：$(perf_restore)" ;;
+        memcomp:1)
+            # 兼容旧入口：档位即开关。当前是 default 才落 lz4，避免覆盖已选压缩器。
+            _mc=$(cfg MEMCOMP_COMPRESSOR default)
+            [ "$_mc" = default ] && _mc=lz4
+            if memcomp_switch "$_mc"; then
+                conf_set MEMCOMP_COMPRESSOR "$_mc"
+                echo "memcomp 已切到 $_mc"
+            else
+                echo "memcomp 切换失败（内核未启用或节点不可写），见 tweaks log perf"
+                return 1
+            fi ;;
+        memcomp:0)
+            conf_set MEMCOMP_COMPRESSOR default
+            echo "memcomp 已不接管（压缩器保持当前值）" ;;
+        freq:1)
+            # 兼容旧入口：档位即开关。当前是 default 才落到 balance，避免覆盖用户已选档。
+            _fp=$(cfg FREQ_PROFILE default)
+            [ "$_fp" = default ] && _fp=balance
+            freq_backup
+            if daemon_start freq sh "$MODDIR/bin/tweaks" __daemon freq; then
+                conf_set FREQ_PROFILE "$_fp"
+                echo "CPU 内联调频已启用（$_fp 档）"
+            else
+                echo "freq 守护启动失败"
+                return 1
+            fi
+            ;;
+        freq:0)
+            # 兼容旧入口：切回系统默认 = 关
+            conf_set FREQ_PROFILE default
+            daemon_stop freq
+            freq_restore
+            echo "CPU 内联调频已切回系统默认（已还原原厂频率/cpuset）"
+            ;;
+        targetloads:1)
+            freq_backup
+            conf_set ENABLE_TARGET_LOADS 1
+            # 立即生效：当前若在档位且游戏中就写曲线
+            if freq_enabled && freq_is_game; then freq_apply_tl game; fi
+            echo "target_loads 升频曲线已开（进游戏写入，退出还原）"
+            ;;
+        targetloads:0)
+            conf_set ENABLE_TARGET_LOADS 0
+            freq_apply_tl restore
+            echo "target_loads 升频曲线已关（已还原原厂 target_loads）"
+            ;;
+        smart:1)
+            conf_set ENABLE_SMART 1
+            daemon_start smart sh "$MODDIR/bin/tweaks" __daemon smart || echo "  ! smart 守护启动失败"
+            echo "Aether 风格线程优化已开（需再开 smartbind 生效）"
+            ;;
+        smart:0)
+            conf_set ENABLE_SMART 0
+            daemon_stop smart
+            aether_restore
+            echo "线程优化已关（已还原线程 affinity）"
+            ;;
+        smartbind:1|smartbind:0)
+            conf_set SMART_BIND_THREADS "$_v"
+            echo "$_f -> $_v（守护下一轮生效）" ;;
+        *) echo "用法: tweaks feature susfs|bore|gpu|thermal|info|perf|memcomp|freq|targetloads|smart|smartbind 0|1"; return 2 ;;
+    esac
+    logmain "feature $_f -> $_v"
+    return 0
+}
+
+# ---------- 机器可读状态 ----------
+# WebUI 不解析 status 的文案（文案一改 UI 就崩），只吃这份 JSON。
+#
+# 转义这里曾经是最大的性能坑：每个字符串字段都走 printf|tr|sed|tr 四个进程，
+# 二十来个字段就是七八十次 fork。绝大多数值（包名、路径、版本号、数字）只含
+# 安全字符，根本不需要转义 —— 用 case 白名单判断，命中就直接拼，零 fork。
+_jesc_slow() {
+    printf '%s' "${1:-}" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n\r' '  '
+}
+_jstr() {
+    case "${1:-}" in
+        *[!A-Za-z0-9._:/%-]*) printf '"%s"' "$(_jesc_slow "${1:-}")" ;;
+        *) printf '"%s"' "${1:-}" ;;
+    esac
+}
+_jnum() { case "${1:-}" in ''|*[!0-9]*) printf 'null' ;; *) printf '%s' "$1" ;; esac; }
+
+# --- 无 fork JSON 拼装：结果写入全局 JV，调用方直接引用 $JV ---
+_jq() {  # 字符串 -> JV（带引号+转义）
+    case "${1:-}" in
+        *[!A-Za-z0-9._:/%-]*)
+            _e=${1//\\/\\\\}; _e=${_e//\"/\\\"}
+            JV="\"$_e\"" ;;
+        *) JV="\"${1:-}\"" ;;
+    esac
+}
+_jn() {  # 数字 -> JV（非数字为 null）
+    case "${1:-}" in ''|*[!0-9]*) JV=null ;; *) JV="$1" ;; esac
+}
+
+# 轻量状态：给 WebUI 的高频轮询用。
+# cmd_json 要探测 GPU 节点、频率表、getprop、守护存活等，su 通道下 700ms 起，
+# 4 秒一轮轮询会持续占住 WebView 的 JNI 通道 —— 用户点开关时的卡顿就来自这里。
+# 本函数只做两件事：读配置（纯文件）+ 读 status.txt 里守护进程算好的快照，
+# 再补几个必须实时的节点（温度、频率、开关）。实测 100ms 级。
+# 四档频率表编码为紧凑字符串（供 WebUI 可视化编辑；用 C_ 缓存变量零 fork）
+# 格式: powersave:1248000,1612800,1075200,2112000,364800,499200,499200,787200|balance:...|...
+_freqtable_str() {
+    _ft=""
+    for _m in powersave balance performance fast; do
+        case "$_m" in
+            powersave)   _pre=PS ;;
+            balance)     _pre=BL ;;
+            performance) _pre=PF ;;
+            fast)        _pre=FT ;;
+        esac
+        eval _v="\${C_FREQ_${_pre}_P0:-0},\${C_FREQ_${_pre}_P2:-0},\${C_FREQ_${_pre}_P5:-0},\${C_FREQ_${_pre}_P7:-0},\${C_FREQ_${_pre}_L0:-0},\${C_FREQ_${_pre}_L2:-0},\${C_FREQ_${_pre}_L5:-0},\${C_FREQ_${_pre}_L7:-0}"
+        [ -z "$_ft" ] && _ft="$_m:$_v" || _ft="$_ft|$_m:$_v"
+    done
+    printf '%s' "$_ft"
+}
+
+cmd_fast() {
+    conf_bulk
+    _gp=0; gpu_present && _gp=1
+
+    # 温度：直接读 thermal zone，内建 read
+    thermal_temp_max 2>/dev/null; _t=$_TMAX; is_num "$_t" || _t=0
+
+    # GPU 关键节点
+    _cur=""; _fmin=""; _fmax=""; _busy=""
+    if [ "$_gp" = 1 ]; then
+        node_get "$K/devfreq/cur_freq";   _cur=$_NG
+        node_get "$K/devfreq/min_freq";   _fmin=$_NG
+        node_get "$K/devfreq/max_freq";   _fmax=$_NG
+        node_get "$K/gpu_busy_percentage"; _busy=$_NG
+        # 节点值形如 "14 %"，%%% 只去掉 %,留下尾随空格 -> WebUI 显示 "14 %"。
+        # 用 tr 把空格和 % 一起去掉,与 cmd_json 保持一致。
+        _busy=$(printf '%s' "$_busy" | tr -d ' %')
+    fi
+
+    _flv=""; node_get "$STATE/gpu_floor_lv"; _flv=$_NG
+    node_get "$STATE/thermal_ceiling"; _ceil=$_NG
+    is_num "$_ceil" || _ceil=null
+
+    _sd=0; daemon_alive gpu && _sd=1
+    _st=0; daemon_alive thermal && _st=1
+
+    # 性能调优计数（纯文件）
+    _aok=""; _atot=""
+    if [ -r "$STATE/.perf_n" ]; then
+        IFS=' ' read -r _aok _atot < "$STATE/.perf_n" 2>/dev/null
+    fi
+    _pnodes=0
+    if [ -f "$PERF_ORIG" ]; then
+        while IFS= read -r _pl; do
+            case "$_pl" in '|'*) _pnodes=$((_pnodes + 1)) ;; esac
+        done < "$PERF_ORIG"
+    fi
+
+    _jq "${MODULE_VER:-}"; _j_ver=$JV
+    _jn "${C_ENABLE_SUSFS:-1}"; _j_susfs=$JV
+    case "${C_BORE_PROFILE:-default}" in default|'') _j_bore=0 ;; *) _j_bore=1 ;; esac
+    _jn "${C_ENABLE_GPU:-0}";   _j_gpu=$JV
+    _jn "${C_ENABLE_THERMAL:-1}"; _j_thermal=$JV
+    _jn "${C_ENABLE_INFO:-1}";  _j_info=$JV
+    _jn "${C_ENABLE_PERF:-0}";  _j_perf=$JV
+    case "${C_MEMCOMP_COMPRESSOR:-default}" in default|'') _j_zram=0 ;; *) _j_zram=1 ;; esac
+    case "${C_FREQ_PROFILE:-default}" in default|'') _j_freq=0 ;; *) _j_freq=1 ;; esac
+    _jq "${C_FREQ_PROFILE:-default}"; _j_freqprof=$JV
+    _jn "${C_FREQ_CPUSET:-1}"; _j_freqcs=$JV
+    _jn "${C_ENABLE_TARGET_LOADS:-0}"; _j_ftl=$JV
+    # v1.7.0 智能调度增强开关（fast 轮询也要带，WebUI 用它渲染）
+    _jn "${C_ENABLE_SMART:-0}"; _j_smart=$JV
+    _jn "${C_SMART_BIND_THREADS:-0}"; _j_sbind=$JV
+    _j_ssweet=0; _j_sdaily=0
+    _nd=0; daemon_alive freq && _nd=1
+    _nmax7=""; [ -r /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq ] && read -r _nmax7 < /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq
+    _jn "$_nmax7"; _j_nmax7=$JV
+    _jq "${C_MEMCOMP_COMPRESSOR:-default}"; _mc_algo_cfg=$JV
+    _jq "${C_BORE_PROFILE:-default}"; _j_bprof=$JV
+    _jq "${C_GPU_GAME_FLOOR_MHZ:-0}"; _j_gfloor=$JV
+    _jq "${C_GPU_GAME_PKGS:-}"; _j_gpkgs=$JV
+    _jn "${C_THERMAL_LIMIT_C:-78}"; _j_tlimit=$JV
+    _jn "${C_THERMAL_RELEASE_SEC:-20}"; _j_trel=$JV
+    _jn "${C_THERMAL_POLL_SEC:-5}"; _j_tpoll=$JV
+    _jn "$_t"; _j_temp=$JV
+    _jn "$_aok"; _j_aok=$JV
+    _jn "$_atot"; _j_atot=$JV
+    _jn "$_min_p"; _j_minp=$JV
+    _jn "$_max_p"; _j_maxp=$JV
+    _jn "$_cur"; _j_cur=$JV
+    _jn "$_fmin"; _j_fmin=$JV
+    _jn "$_fmax"; _j_fmax=$JV
+    _jq "$_busy"; _j_busy=$JV
+    _jn "$_flv"; _j_flv=$JV
+    _jn "$_ceil"; _j_ceil=$JV
+
+    printf '{"module":{"ver":%s},' "$_j_ver"
+    printf '"cfg":{"susfs":%s,"bore":%s,"gpu":%s,"thermal":%s,"info":%s,"perf":%s,"zram":%s,"zram_algo":%s,"freq":%s,' \
+        "$_j_susfs" "$_j_bore" "$_j_gpu" "$_j_thermal" "$_j_info" "$_j_perf" "$_j_zram" "$_mc_algo_cfg" "$_j_freq"
+    printf '"bore_profile":%s,"gpu_floor_mhz":%s,"gpu_pkgs":%s,' \
+        "$_j_bprof" "$_j_gfloor" "$_j_gpkgs"
+    printf '"thermal_limit":%s,"thermal_release":%s,"thermal_poll":%s,' \
+        "$_j_tlimit" "$_j_trel" "$_j_tpoll"
+    _j_ft=$(_freqtable_str | tr -d '\n')
+    printf '"smart":%s,"smart_bind":%s,"freqtable":"%s"},' \
+        "$_j_smart" "$_j_sbind" "$_j_ft"
+    printf '"freq":{"enable":%s,"profile":%s,"cpuset":%s,"target_loads":%s,"daemon":%s,"p7_max":%s},' \
+        "$_j_freq" "$_j_freqprof" "$_j_freqcs" "$_j_ftl" "$_nd" "$_j_nmax7"
+    printf '"gpu":{"present":%s,"gpu_daemon":%s,"thermal_daemon":%s,' \
+        "$_gp" "$_sd" "$_st"
+    if [ "$_gp" = 1 ]; then
+        printf '"cur_freq":%s,"min_freq":%s,"max_freq":%s,"busy":%s,' \
+            "$_j_cur" "$_j_fmin" "$_j_fmax" "$_j_busy"
+        printf '"floor_lv":%s,"ceiling":%s},' "$_j_flv" "$_j_ceil"
+    else
+        printf '"cur_freq":null,"min_freq":null,"max_freq":null,"busy":null,' 
+        printf '"floor_lv":null,"ceiling":null},'
+    fi
+    printf '"thermal":{"temp":%s,"limit":%s,"ceiling":%s},' "$_j_temp" "$_j_tlimit" "$_j_ceil"
+    printf '"perf":{"ok":%s,"total":%s,"nodes":%s}}\n' "$_j_aok" "$_j_atot" "$_pnodes"
+}
+
+cmd_json() {
+    # 整份配置一次读进变量：原来这里 20 多次 cfg()，每次一个 sed 子进程，
+    # WebUI 每轮轮询都在为这些 fork 付账，页面自然卡。
+    conf_bulk
+
+    _gp=0; gpu_present && _gp=1
+
+    _lvj=""
+    if [ "$_gp" = 1 ]; then
+        # gpu_levels 结果在 _GLV（内存），不再落盘再读回来
+        gpu_levels 2>/dev/null
+        if [ -n "$_GLV" ]; then
+            while IFS= read -r _gl; do
+                [ -n "$_gl" ] || continue
+                _i=${_gl%% *}; _f=${_gl#* }
+                is_num "$_f" || continue
+                [ -n "$_lvj" ] && _lvj="$_lvj,"
+                _lvj="$_lvj{\"lv\":$_i,\"hz\":$_f,\"mhz\":$((_f / 1000000))}"
+            done <<EOF
+$_GLV
+EOF
+        fi
+    fi
+
+    thermal_temp_max 2>/dev/null; _t=$_TMAX; is_num "$_t" || _t=0
+
+    _zr=null
+    if [ -r "$SYS_ROOT/block/zram0/mm_stat" ]; then
+        # mm_stat 前两列 orig/compr 都是 10 位大数（>2^31），busybox ash 是 32 位算术，
+        # $(( orig / compr )) 会把 orig 溢出成负数、比值算成 0，UI 因 0 是 falsy 显示 "--"。
+        # awk 用 double 算，不受 32 位溢出影响；只取整数比值。
+        _zr=$(awk '{ printf "%d", ($2 > 0 ? $1 / $2 : 0); exit }' \
+              "$SYS_ROOT/block/zram0/mm_stat" 2>/dev/null)
+        is_num "$_zr" || _zr=null
+    fi
+
+    _sd=0; daemon_alive gpu && _sd=1
+    _st=0; daemon_alive thermal && _st=1
+    _sb=0; bore_available && _sb=1
+    _ss=0; susfs_find_bin && _ss=1
+
+    # GPU 节点：一次 read 一个文件，全是 shell 内建，不起进程
+    _min_p=""; _max_p=""; _cur=""; _fmin=""; _fmax=""
+    _gov=""; _busy=""; _idle=""
+    if [ "$_gp" = 1 ]; then
+        _readf "$K/min_pwrlevel";      _min_p=$_RF
+        _readf "$K/max_pwrlevel";      _max_p=$_RF
+        _readf "$K/devfreq/cur_freq";  _cur=$_RF
+        _readf "$K/devfreq/min_freq";  _fmin=$_RF
+        _readf "$K/devfreq/max_freq";  _fmax=$_RF
+        _readf "$K/devfreq/governor";  _gov=$_RF
+        _readf "$K/gpu_busy_percentage"; _busy=$_RF
+        _readf "$K/idle_timer";        _idle=$_RF
+        _busy=$(printf '%s' "$_busy" | tr -d ' %')
+    fi
+
+    _flv=""; _readf "$STATE/gpu_floor_lv"; _flv=$_RF
+    _ceil=""; _readf "$STATE/thermal_ceiling"; _ceil=$_RF
+    gpu_max_mhz 2>/dev/null;    _maxmhz=$_GMHZ
+    gpu_auto_floor_mhz 2>/dev/null; _autof=$_GAUTO
+    gpu_avail_node 2>/dev/null; _avnode=$_GAN
+
+    _aok=""; _atot=""
+    if [ -r "$STATE/.perf_n" ]; then
+        IFS=' ' read -r _aok _atot < "$STATE/.perf_n" 2>/dev/null
+    fi
+    _pnodes=0
+    if [ -f "$PERF_ORIG" ]; then
+        _pnodes=$(grep -c '^|' "$PERF_ORIG" 2>/dev/null)
+        is_num "$_pnodes" || _pnodes=0
+    fi
+
+    # 主盘与网络参数：内联探测，不起子进程
+    _dk=""
+    for _cand in "$SYS_ROOT/block/sda" "$SYS_ROOT/block/sdb" "$SYS_ROOT/block/sdc" \
+                 "$SYS_ROOT/block/sdd" "$SYS_ROOT/block/mmcblk0"; do
+        [ -d "$_cand/queue" ] || continue
+        _ro=""; _readf "$_cand/ro"; _ro=$_RF
+        [ "$_ro" = 1 ] && continue
+        _dk=$_cand; break
+    done
+    _ioq=""; _ra=""
+    if [ -n "$_dk" ]; then
+        _readf "$_dk/queue/scheduler";    _ioq=$_RF
+        _readf "$_dk/queue/read_ahead_kb"; _ra=$_RF
+    fi
+    # scheduler 文件形如 "[none] mq-deadline kyber"，方括号里才是当前值
+    case "$_ioq" in
+        *\[*\]*)
+            _ioq_pre=${_ioq#*\[}
+            _ioq=${_ioq_pre%%\]*} ;;
+        *) _ioq=$(printf '%s' "$_ioq" | tr -d '[]') ;;
+    esac
+    _cc=""; _readf "$PROC_SYS/net/ipv4/tcp_congestion_control"; _cc=$_RF
+    # 当前算法用 zram_current（内建 read + 方括号解析），不再把整个支持列表塞进 algo 字段
+    _zalgo=$(zram_current 2>/dev/null) || _zalgo=""
+
+    # 设备/内核信息预取一次
+    _dn=$(device_name); _dc=$(device_code)
+    _drel=$(getprop ro.build.version.release 2>/dev/null)
+    _dplat=$(getprop ro.board.platform 2>/dev/null)
+    _kern=$(uname -r 2>/dev/null)
+
+    # 全部走 _jq/_jn 写 JV（无子shell、无外部 printf），一次 printf 拼完
+    _jq "$MODULE_ID";         _j_id=$JV
+    _jq "${MODULE_VER:-}";    _j_ver=$JV
+    _jq "$_dn";  _j_dn=$JV
+    _jq "$_dc";  _j_dc=$JV
+    _jq "$_drel"; _j_drel=$JV
+    _jq "$_dplat"; _j_dplat=$JV
+    _jq "$_kern"; _j_kern=$JV
+    _jn "${C_ENABLE_SUSFS:-1}"; _j_susfs=$JV
+    case "${C_BORE_PROFILE:-default}" in default|'') _j_bore=0 ;; *) _j_bore=1 ;; esac
+    _jn "${C_ENABLE_GPU:-0}";   _j_gpu=$JV
+    _jn "${C_ENABLE_THERMAL:-1}"; _j_thermal=$JV
+    _jn "${C_ENABLE_INFO:-1}";  _j_info=$JV
+    _jn "${C_ENABLE_PERF:-0}";  _j_perf=$JV
+    case "${C_MEMCOMP_COMPRESSOR:-default}" in default|'') _j_zram=0 ;; *) _j_zram=1 ;; esac
+    case "${C_FREQ_PROFILE:-default}" in default|'') _j_freq=0 ;; *) _j_freq=1 ;; esac
+    _jq "${C_FREQ_PROFILE:-default}"; _j_freqprof=$JV
+    _jn "${C_FREQ_CPUSET:-1}"; _j_freqcs=$JV
+    _jn "${C_ENABLE_TARGET_LOADS:-0}"; _j_ftl=$JV
+    # v1.7.0 智能调度增强开关（fast 轮询也要带，WebUI 用它渲染）
+    _jn "${C_ENABLE_SMART:-0}"; _j_smart=$JV
+    _jn "${C_SMART_BIND_THREADS:-0}"; _j_sbind=$JV
+    _j_ssweet=0; _j_sdaily=0
+    _nd=0; daemon_alive freq && _nd=1
+    _nmax7=""; [ -r /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq ] && read -r _nmax7 < /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq
+    _jn "$_nmax7"; _j_nmax7=$JV
+    _jq "${C_MEMCOMP_COMPRESSOR:-default}"; _mc_algo_cfg=$JV
+    _jq "${C_SUSFS_RELEASE:-}"; _j_srel=$JV
+    _jq "${C_SUSFS_VERSION:-}"; _j_sver=$JV
+    _jq "${C_BORE_PROFILE:-default}"; _j_bprof=$JV
+    _jq "${C_GPU_GAME_FLOOR_MHZ:-0}"; _j_gfloor=$JV
+    _jq "${C_GPU_GAME_PKGS:-}"; _j_gpkgs=$JV
+    _jn "${C_GPU_POLL_SEC:-3}"; _j_gpoll=$JV
+    _jn "${C_GPU_RESTORE_DELAY:-8}"; _j_gdelay=$JV
+    _jn "${C_GPU_IDLE_POLL_SEC:-10}"; _j_gidle=$JV
+    _jn "${C_THERMAL_LIMIT_C:-78}"; _j_tlimit=$JV
+    _jn "${C_THERMAL_RELEASE_SEC:-20}"; _j_trel=$JV
+    _jn "${C_THERMAL_POLL_SEC:-5}"; _j_tpoll=$JV
+    _jn "$_t"; _j_temp=$JV
+    _jn "$_zr"; _j_zr=$JV
+    _jq "$_zalgo"; _j_zalgo=$JV
+    _jn "$_aok"; _j_aok=$JV
+    _jn "$_atot"; _j_atot=$JV
+    _jq "$_ioq"; _j_ioq=$JV
+    _jn "$_ra"; _j_ra=$JV
+    _jq "$_cc"; _j_cc=$JV
+    _jq "$_dk"; _j_dk=$JV
+    _jq "$CONF"; _j_conf=$JV
+    _jn "$_min_p"; _j_minp=$JV
+    _jn "$_max_p"; _j_maxp=$JV
+    _jn "$_cur"; _j_cur=$JV
+    _jn "$_fmin"; _j_fmin=$JV
+    _jn "$_fmax"; _j_fmax=$JV
+    _jq "$_gov"; _j_gov=$JV
+    _jq "$_busy"; _j_busy=$JV
+    _jn "$_idle"; _j_idle=$JV
+    _jn "$_flv"; _j_flv=$JV
+    _jn "$_ceil"; _j_ceil=$JV
+    _jn "$_maxmhz"; _j_maxmhz=$JV
+    _jn "$_autof"; _j_autof=$JV
+    _jq "$_avnode"; _j_avnode=$JV
+
+    printf '{"module":{"id":%s,"ver":%s},' "$_j_id" "$_j_ver"
+    printf '"device":{"model":%s,"code":%s,"android":%s,"platform":%s,"kernel":%s},' \
+        "$_j_dn" "$_j_dc" "$_j_drel" "$_j_dplat" "$_j_kern"
+    printf '"cfg":{"susfs":%s,"bore":%s,"gpu":%s,"thermal":%s,"info":%s,"perf":%s,"zram":%s,"zram_algo":%s,"freq":%s,' \
+        "$_j_susfs" "$_j_bore" "$_j_gpu" "$_j_thermal" "$_j_info" "$_j_perf" "$_j_zram" "$_mc_algo_cfg" "$_j_freq"
+    printf '"susfs_release":%s,"susfs_version":%s,"bore_profile":%s,' \
+        "$_j_srel" "$_j_sver" "$_j_bprof"
+    printf '"gpu_floor_mhz":%s,"gpu_pkgs":%s,"gpu_poll":%s,"gpu_delay":%s,"gpu_idle_poll":%s,' \
+        "$_j_gfloor" "$_j_gpkgs" "$_j_gpoll" "$_j_gdelay" "$_j_gidle"
+    printf '"thermal_limit":%s,"thermal_release":%s,"thermal_poll":%s,' \
+        "$_j_tlimit" "$_j_trel" "$_j_tpoll"
+    _j_ft=$(_freqtable_str | tr -d '\n')
+    printf '"smart":%s,"smart_bind":%s,"freqtable":"%s"},' \
+        "$_j_smart" "$_j_sbind" "$_j_ft"
+    printf '"gpu":{"present":%s,"susfs_bin":%s,"bore_ok":%s,"gpu_daemon":%s,"thermal_daemon":%s,' \
+        "$_gp" "$_ss" "$_sb" "$_sd" "$_st"
+    if [ "$_gp" = 1 ]; then
+        printf '"min_pwrlevel":%s,"max_pwrlevel":%s,"cur_freq":%s,"min_freq":%s,"max_freq":%s,' \
+            "$_j_minp" "$_j_maxp" "$_j_cur" "$_j_fmin" "$_j_fmax"
+        printf '"governor":%s,"busy":%s,"idle_timer":%s,' \
+            "$_j_gov" "$_j_busy" "$_j_idle"
+        printf '"floor_lv":%s,"ceiling":%s,"max_mhz":%s,"auto_floor_mhz":%s,"avail_node":%s,"levels":[%s]},' \
+            "$_j_flv" "$_j_ceil" "$_j_maxmhz" "$_j_autof" "$_j_avnode" "$_lvj"
+    else
+        printf '"min_pwrlevel":null,"max_pwrlevel":null,"cur_freq":null,"min_freq":null,"max_freq":null,'
+        printf '"governor":null,"busy":null,"idle_timer":null,"floor_lv":null,"ceiling":null,'
+        printf '"max_mhz":null,"auto_floor_mhz":null,"avail_node":null,"levels":[]},'
+    fi
+    printf '"thermal":{"temp":%s,"limit":%s,"ceiling":%s},' "$_j_temp" "$_j_tlimit" "$_j_ceil"
+    printf '"freq":{"enable":%s,"profile":%s,"cpuset":%s,"target_loads":%s,"daemon":%s,"p7_max":%s},' \
+        "$_j_freq" "$_j_freqprof" "$_j_freqcs" "$_j_ftl" "$_nd" "$_j_nmax7"
+    # memcomp 状态（available/algo/stat 摘要），供 WebUI memcomp 卡片
+    if memcomp_available 2>/dev/null; then
+        _j_mc_avail=1
+        _jq "$(memcomp_current 2>/dev/null)"; _j_mc_algo=$JV
+        _jq "$(memcomp_stat 2>/dev/null | tr '\n' ' ')"; _j_mc_stat=$JV
+    else
+        _j_mc_avail=0; _j_mc_algo='""'; _j_mc_stat='""'
+    fi
+    printf '"zram":{"ratio":%s,"algo":%s},"memcomp":{"available":%s,"algo":%s,"stat":%s},' \
+        "$_j_zr" "$_j_zalgo" "$_j_mc_avail" "$_j_mc_algo" "$_j_mc_stat"
+    printf '"perf":{"ok":%s,"total":%s,"nodes":%s,"sched":%s,"readahead":%s,"cc":%s,"disk":%s},' \
+        "$_j_aok" "$_j_atot" "$_pnodes" "$_j_ioq" "$_j_ra" "$_j_cc" "$_j_dk"
+    printf '"conf":%s}\n' "$_j_conf"
+}
+
+case "${1:-}" in
+    status)   need_root; info_status ;;
+    apply)    need_root; cmd_apply ;;
+    bore)
+        need_root
+        # 档位即开关：default=系统默认(不接管)，upstream=写上游 v7 默认参数
+        case "${2:-}" in
+            default)
+                conf_set BORE_PROFILE default
+                echo "BORE -> 系统默认（停止覆盖内核调度）"
+                ;;
+            upstream|'')
+                apply_bore upstream && { conf_set BORE_PROFILE upstream; echo "BORE -> 上游 v7 默认参数"; bore_status; }
+                ;;
+            status) bore_status ;;
+            *) echo "用法: tweaks bore [default|upstream|status]" ;;
+        esac
+        ;;
+    gpu)
+        need_root
+        case "${2:-}" in
+            on)
+                conf_set ENABLE_GPU 1
+                daemon_start gpu sh "$MODDIR/bin/tweaks" __daemon gpu
+                echo "GPU 守护已启动（记得在配置里填 GPU_GAME_PKGS）" ;;
+            off)
+                conf_set ENABLE_GPU 0; daemon_stop gpu; gpu_restore; echo "GPU 守护已停止，已恢复默认" ;;
+            floor)
+                _v=${3:-}
+                case "$_v" in
+                    adaptive)
+                        conf_set GPU_GAME_FLOOR_MHZ adaptive
+                        echo "地板 -> 自适应（按 gpu_busy 闭环调档，lo=$(cfg GPU_ADAPT_LO 30)% hi=$(cfg GPU_ADAPT_HI 85)%）"
+                        [ "$(cfg ENABLE_GPU 0)" = 1 ] && { daemon_stop gpu >/dev/null 2>&1; daemon_start gpu sh "$MODDIR/bin/tweaks" __daemon gpu >/dev/null 2>&1; echo "守护已重启以启用自适应" ; }
+                        ;;
+                    auto|0)
+                        gpu_auto_floor_mhz; _a=$_GAUTO
+                        conf_set GPU_GAME_FLOOR_MHZ 0
+                        if [ -n "$_a" ]; then
+                            gpu_max_mhz; echo "地板 -> 自动：本机 ${_a}MHz（最高档 ${_GMHZ}MHz 的 70%）"
+                        else
+                            gpu_avail_node 2>/dev/null
+                            echo "地板 -> 自动，但当前读不到本机频率表（${_GAN:-无节点}）"
+                        fi ;;
+                    *)
+                        is_num "$_v" || { echo "用法: tweaks gpu floor <MHz>|auto"; exit 1; }
+                        conf_set GPU_GAME_FLOOR_MHZ "$_v"
+                        echo "地板 -> ${_v}MHz（会落到本机频率表里最接近的一档）" ;;
+                esac ;;
+            status|"")
+                gpu_status ;;
+            *) usage ;;
+        esac
+        ;;
+    thermal)
+        need_root
+        case "${2:-}" in
+            limit)
+                is_num "${3:-}" || { echo "用法: tweaks thermal limit <摄氏度>"; exit 1; }
+                conf_set THERMAL_LIMIT_C "$3"
+                # 改阈值时清掉旧 ceiling：旧阈值触发的限制是按旧标准算的，
+                # 阈值放宽后它不会自己解除（温度再也到不了新阈值），
+                # 会一直把 GPU 地板 clamp 住，表现为「调了没用」。
+                rm -f "$STATE/thermal_ceiling" 2>/dev/null
+                echo "温控阈值 -> ${3}C（旧 ceiling 已清除）" ;;
+            *) thermal_status ;;
+        esac
+        ;;
+    perf)
+        # status 只读，不需要 root；只有真正写节点才提权
+        case "${2:-}" in
+            apply)   need_root; apply_perf && echo "已应用" || echo "没有可写的调优节点" ;;
+            restore) need_root; perf_restore ;;
+            *)       perf_status ;;
+        esac
+        ;;
+    zram)
+        # 只读状态入口（算法切换已移除：OS4 动 zram comp_algorithm 会无限重启）
+        zram_status
+        ;;
+    f2fs-gc)
+        need_root
+        # 触发 f2fs 紧急 GC：把 gc_urgent 置 1 跑 30 秒后恢复 0。
+        # 用后台子进程定时恢复，命令本身立即返回。
+        _n=0
+        for _d in /sys/fs/f2fs/*; do
+            [ -d "$_d" ] || continue
+            [ -w "$_d/gc_urgent" ] || continue
+            _cur=$(cat "$_d/gc_urgent" 2>/dev/null)
+            echo 1 > "$_d/gc_urgent" 2>/dev/null || continue
+            _n=$((_n + 1))
+            logmain "f2fs-gc: $(basename "$_d") gc_urgent 1 (was $_cur)"
+        done
+        if [ "$_n" -eq 0 ]; then
+            echo "没有可写的 f2fs gc_urgent 节点（当前文件系统可能不是 f2fs）"
+            exit 1
+        fi
+        echo "已对 $_n 个 f2fs 分区触发紧急 GC，30 秒后自动恢复"
+        ( sleep 30
+          for _d in /sys/fs/f2fs/*; do
+              [ -w "$_d/gc_urgent" ] || continue
+              echo 0 > "$_d/gc_urgent" 2>/dev/null
+          done
+          logmain "f2fs-gc: gc_urgent 恢复 0"
+        ) </dev/null >/dev/null 2>&1 &
+        ;;
+    memcomp)
+        need_root
+        case "${2:-}" in
+            status)  memcomp_status ;;
+            set)
+                [ -n "${3:-}" ] || { echo "用法: tweaks memcomp set default|lz4|zstd"; exit 1; }
+                if [ "$3" = default ]; then
+                    conf_set MEMCOMP_COMPRESSOR default
+                    echo "memcomp -> 不接管（压缩器保持当前值）"
+                else
+                    memcomp_switch "$3" && { conf_set MEMCOMP_COMPRESSOR "$3"; echo "memcomp -> $3"; } || echo "切换失败（回读校验不符或内核未启用）"
+                fi
+                ;;
+            *)       memcomp_status ;;
+        esac
+        ;;
+    freq)
+        need_root
+        case "${2:-}" in
+            status)   freq_status ;;
+            profile)
+                case "${3:-}" in
+                    default)
+                        conf_set FREQ_PROFILE default
+                        daemon_stop freq
+                        freq_restore
+                        echo "档位 -> 系统默认（不干预，已还原原厂频率/cpuset）"
+                        ;;
+                    powersave|balance|performance|fast)
+                        conf_set FREQ_PROFILE "$3"
+                        freq_backup
+                        daemon_start freq sh "$MODDIR/bin/tweaks" __daemon freq || echo "  ! freq 守护启动失败"
+                        if freq_is_game; then freq_apply_freq game; freq_apply_tl game; fi
+                        echo "档位 -> $3（进游戏生效）"
+                        ;;
+                    *) echo "用法: tweaks freq profile default|powersave|balance|performance|fast" ;;
+                esac ;;
+            apply)    freq_apply && echo "已应用" ;;
+            restore)  freq_restore && echo "已还原原厂" ;;
+            game)     freq_apply_freq game; freq_apply_tl game; echo "game 档已应用（测试用）" ;;
+            normal)   freq_apply_freq normal; freq_apply_tl restore; echo "non-game 已还原（测试用）" ;;
+            tl)       # 手动测试曲线写入/还原
+                      case "${3:-}" in
+                        game)    freq_backup; freq_apply_tl game; [ "$(cfg ENABLE_TARGET_LOADS 0)" = 1 ] && echo "target_loads 曲线已写入" || echo "升频曲线开关是关的，未写入（先用 feature targetloads 1 打开）";;
+                        restore) freq_apply_tl restore; echo "target_loads 已还原";;
+                        *)       for _p in 0 2 5 7; do echo -n "policy$_p.tl="; cat /sys/devices/system/cpu/cpufreq/policy$_p/walt/target_loads 2>/dev/null; done;;
+                      esac ;;
+            daemon)   freq_daemon ;;
+            *)        freq_status ;;
+        esac
+        ;;
+    smart)
+        need_root
+        case "${2:-}" in
+            status)   aether_status ;;
+            on)
+                conf_set ENABLE_SMART 1
+                daemon_start smart sh "$MODDIR/bin/tweaks" __daemon smart || echo "  ! smart 守护启动失败"
+                echo "线程优化已开" ;;
+            off)
+                conf_set ENABLE_SMART 0
+                daemon_stop smart
+                aether_restore
+                echo "智能调度增强已关" ;;
+            bind)
+                case "${3:-}" in
+                    0|1) conf_set SMART_BIND_THREADS "$3"; echo "bind -> $3（守护下一轮生效）" ;;
+                    *)   echo "用法: tweaks smart bind 0|1" ;;
+                esac ;;
+            apply)    _aether_topo; _aether_bind "$(freq_foreground_pkg)" && echo "已应用（当前前台）" ;;
+            restore)  aether_restore && echo "已还原" ;;
+            daemon)   aether_daemon ;;
+            *)        aether_status ;;
+        esac
+        ;;
+    set)
+        need_root
+        [ -n "${2:-}" ] && [ -n "${3:-}" ] || { echo "用法: tweaks set KEY VALUE"; exit 1; }
+        conf_set "$2" "$3" && echo "$2 = $3"
+        ;;
+    feature)
+        need_root
+        [ -n "${2:-}" ] && [ -n "${3:-}" ] || { echo "用法: tweaks feature <名> <0|1>"; exit 1; }
+        cmd_feature "$2" "$3"
+        ;;
+    json)
+        cmd_json
+        ;;
+    fast)
+        cmd_fast
+        ;;
+    config)
+        [ -f "$CONF" ] && grep -v '^#' "$CONF" | grep -v '^$' || echo "无配置"
+        ;;
+    log)
+        _f=${2:-main}
+        tail -n 60 "$LOG_DIR/$_f.log" 2>/dev/null || echo "无日志: $_f"
+        ;;
+    restore)
+        need_root
+        daemon_stop gpu; daemon_stop thermal; daemon_stop freq
+        gpu_restore
+        apply_bore stock
+        perf_restore >/dev/null 2>&1
+        freq_restore
+        echo "已停止守护，GPU / BORE / 调优参数 / freq 频率恢复默认"
+        ;;
+    restart)
+        need_root
+        daemon_stop gpu; daemon_stop thermal; daemon_stop freq
+        sleep 1
+        # 必须尊重配置：关着的功能重启后不能被拉起来，
+        # 否则开关显示「关」但进程在跑，用户会以为开关坏了自己跳回去
+        if [ "$(cfg ENABLE_GPU 0)" = 1 ]; then
+            daemon_start gpu sh "$MODDIR/bin/tweaks" __daemon gpu || echo "GPU 守护启动失败"
+        fi
+        if [ "$(cfg ENABLE_THERMAL 1)" = 1 ]; then
+            daemon_start thermal sh "$MODDIR/bin/tweaks" __daemon thermal || echo "温控守护启动失败"
+        fi
+        if [ "$(cfg FREQ_PROFILE default)" != default ]; then
+            daemon_start freq sh "$MODDIR/bin/tweaks" __daemon freq || echo "freq 守护启动失败"
+        fi
+        echo "守护已重启"
+        ;;
+    ""|-h|--help|help) usage ;;
+    *) echo "未知命令: $1"; usage; exit 1 ;;
+esac

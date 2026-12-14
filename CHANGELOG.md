@@ -1,0 +1,162 @@
+# 更新日志
+
+本文件记录 houji-bore-kernel 的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
+
+## [Unreleased] — 2026-12-03（模块 v1.11.0：清理 memcomp UI + f2fs GC + SUSFS 对齐）
+
+### Added（新增）
+- **`tweaks f2fs-gc` 实际实现**：此前只在帮助文本里存在、代码未实现。现对
+  `/sys/fs/f2fs/*/gc_urgent` 写 1 触发紧急 GC，30 秒后自动恢复 0（后台子进程
+  定时恢复，命令立即返回）。建议息屏时使用。
+
+### Removed（移除）
+- **memcomp 内存压缩 WebUI 卡片**：干净路线内核无 `CONFIG_MEMCOMP`，该卡片永远
+  显示「未启用」，属废件。整卡 + 相关 JS（下拉框、渲染、事件绑定、demo 分支）一并删除。
+
+### Changed（变更）
+- **SUSFS uname 伪装对齐官方 157 内核**：`SUSFS_RELEASE` / `SUSFS_VERSION` 从
+  6.1.138（g0c3d559bcd85-ab14529422）更新为 6.1.157
+  （g14047afecd8b-ab16012876，`#1 SMP PREEMPT Tue Aug  4 11:44:32 UTC 2026`）。
+- 模块 v1.10.0 → v1.11.0（versionCode 11100）。
+
+## [Unreleased] — 2026-12-03（模块 v1.10.0：memcomp 新特性）
+
+### Added（新增）
+- **memcomp 内存压缩卡片**（需 memcomp 版内核）：显示当前压缩器与压缩池状态，
+  支持在线热切 lz4/zstd（写 `/sys/kernel/mm/memcomp/compressor`，新压入页走新
+  算法、已压页保留原解码器，重启恢复内核默认）。内核未启用 memcomp 时显示
+  「未启用」并保留 zram 只读信息。
+
+### Removed（移除）
+- **zram 压缩算法切换**：OS4/Android 17 上动 zram comp_algorithm 会无限重启
+  （4c 实锤），该功能彻底移除；zram 状态改为只读展示。
+
+### Changed（变更）
+- 内核名 `-houji-BORE-R3` → `-houji-BORE-R4`（memcomp 版批次）。
+- 配置项 `ZRAM_ALGO` → `MEMCOMP_COMPRESSOR`；CLI `tweaks zram set` →
+  `tweaks memcomp set lz4|zstd`；模块 v1.9.1 → v1.10.0（versionCode 11000）。
+
+## [Unreleased] — 2026-12-02（模块 v1.9.1 / 内核 R3：禁用 zram 压缩算法改动）
+
+> 4c 实锤：OS4 / Android 17 上只要动 zram 压缩算法就必然无限重启。
+> 成品内核（BakaSU 35258 / 6.1.157，官方 -mi）默认 lzo-rle 不动算法可正常开机。
+
+### Fixed（修复）
+- 移除内核构建链的 ZRAM LZ4 补丁栈与算法/后端 defconfig 注入，保持内核官方默认。
+- 模块 zram 切换加硬门禁，一律拒绝写 comp_algorithm/reset，保持系统默认 lzo-rle；
+  只读状态显示保留，WebUI 不报错。
+
+### Changed（变更）
+- 内核名 `-houji-BORE-R2` → `-houji-BORE-R3`，模块 v1.9.0 → v1.9.1。
+
+## [Unreleased] — 2026-11-30（模块 v1.9.0：守护自愈 + 温度显示健壮化）
+
+### Added（新增）
+- **守护看门狗自愈**：`lib/watchdog.sh` 每 30s 检查 gpu/thermal 守护，掉线且
+  功能开关开启时自动拉起。此前守护被系统清理后最长 4.5 小时无人恢复，
+  用户需手动重启守护；现在开机后无需手动干预。
+- 看门狗自适应间隔：开机后前 10 分钟（被清理高风险窗口）30s 短间隔，
+  之后放宽到 300s，每次检查零 fork，长期开销可忽略。
+- 新增配置项 `ENABLE_WATCHDOG`（默认 1），设 0 可彻底关闭自愈。
+
+### Changed（变更）
+- 内核名 revision：`-houji-BORE-R1` → `-houji-BORE-R2`（刷入后 `uname -r`
+  以 R2 结尾，用于区分本轮 swap 修复 + 模块 v1.9.0 的刷机包）。
+
+### Fixed（修复）
+- **WebUI GPU 温度偶发显示 `7704578°C`**：某 thermal_zone 偶发吐原始垃圾
+  读数。后端在毫度换算前丢弃 >200000 的非法读数；前端仅在 5~150°C 区间
+  采信，异常值显示 `--` 且不再污染温度进度条。
+- service.sh 导出 `MODDIR`，看门狗子进程可正确继承模块路径。
+
+## [Unreleased] — 2026-11-28（内置 tweaks 模块 + 跟随 BakaSU 最新）
+
+> 重新构建即自动带上 BakaSU main 分支 11-28 的最新内核修复（构建链从
+> `Baka-SU/BakaSU/main` 的 setup.sh 拉取，无锁版本）。上游最新 release 仍是
+> v4.2.0-rc3（9-22），rc3 之后有 33 个内核提交、32 个管理器提交尚未发版。
+
+### Added（新增）
+- **tweaks 模块内置进内核刷机包**：`module/` 目录随仓库版本控制，构建时注入
+  AnyKernel3 的 `tweaks-module/`，并在 `anykernel.sh` 末尾追加安装调用。刷内核
+  即同时安装 houji-bore tweaks 模块，无需再单独刷一次模块 zip。
+- 安装脚本 `scripts/tweaks_embed/install_tweaks.sh`：写入
+  `/data/adb/modules/houji_tweaks/`（同时写 `modules_update/` 供管理器接管），
+  设置权限、生成短路径软链、清理安装钩子。
+
+### 行为约定
+- **已有配置保留**：`/data/adb/houji-tweaks/config.conf` 存在时不覆盖，只在缺失时
+  用 `default.conf` 生成默认配置。
+- **可被单独刷模块覆盖**：内置安装与单独刷模块 zip 使用同一模块 id
+  (`houji_tweaks`)，后者仍可正常覆盖内置版本。
+
+## [Unreleased] — 2026-11-22（ZRAM 优化栈启用，本地未推送）
+
+> 真机（小米 14 / houji，6.1.138）实测发现：仓库早有 LZ4KD + NEON 优化栈，但入口开关
+> `use_zram` 默认 false，从未编译进内核（`/proc/crypto` 无 lz4k/lz4kd、写回 not set）。
+
+### Changed（变更）
+- **`use_zram` 默认 `false → true`**（`kernel-custom.yml`）：根因开关，之前 build.yml 收到的
+  一直是 false，LZ4KD/NEON 补丁栈从未启用。现在默认构建即带上优化栈；描述同步更新。
+
+### Added（新增）
+- **冷页写回能力**（`config/zram.config`）：新增 `CONFIG_ZRAM_WRITEBACK=y`，编译期打开
+  zram 写回能力（运行时是否指定 `backing_dev` 由用户决定，默认不配置、零风险）。
+- **ZRAM 优化方案文档**：[`docs/zram-optimization.md`](docs/zram-optimization.md)——真机证据、
+  改动说明、与 v1.4 运行时模块的算法分工、CI 构建与刷机步骤、验证清单、风险回退。
+
+### 未改（刻意）
+- zram 默认算法仍为 lzo-rle（不动 `CONFIG_ZRAM_DEF_COMP_*`，规避 Kconfig choice 与厂商
+  defconfig 冲突）；算法切换交给 houji-bore-tweaks 模块在运行时做（有安全闸门 + 失败回滚）。
+
+## [Unreleased] — 2026-11-21（本地优化，尚未推送上游）
+
+> 这一节是 2026-11-21 的代码审查优化，均以独立 commit 提交，见 git log。
+> 每条都做了可核验的验证（语法检查 / YAML 解析 / 逻辑模拟）。
+
+### Fixed（修复）
+- **SUSFS uname 伪装已验证生效**（P0-1 核实结论）：实机确认 BakaSU 内置 SUSFS 管理器
+  提供运行时下发（持久化配置 `ksu_susfs config uname add`），重启后 `uname -r` 与官方
+  boot.img 值逐字一致（`g0c3d559bcd85-ab14529422`）。故**无需**额外 susfs-init 模块，
+  避免重复下发冲突。README 的 SUSFS 章节记录了完整配置与验证方法。
+- **README 自相矛盾的 uname 说法**：原 BORE 章节写 `...houji-BORE-R1`、SUSFS 章节写官方伪装值，
+  未说明两者关系。现已明确：真实值 vs 伪装值的区别、伪装需装模块才生效、验证内核身份的可靠方法。
+
+### Added（新增）
+- **CI 自动发布 Release + SHA256**（P0-2）：`kernel-custom.yml` 新增 `publish-release` job，
+  构建成功后自动下载产物、计算 SHA256（生成 `SHA256SUMS.txt`）、用 softprops/action-gh-release 发版。
+  此前 Release 正文写了 SHA 但 assets 为空，产物只在 Actions artifact 里。新增 `publish_release` 输入开关（默认开）。
+- **BORE 场景预设**（P1-3）：[`scripts/houji/bore-profiles/`](scripts/houji/bore-profiles/) 提供
+  省电 / 均衡 / 游戏三套参数 + KSU 开机模块，参数值取自 BORE 补丁实现语义，可通过
+  `/data/adb/bore_profile` 持久化选择。
+- **CHANGELOG**（本文件）：建立版本追溯。
+
+### Changed（变更）
+- README 刷机章节补充 `sha256sum -c SHA256SUMS.txt` 校验步骤，以及 SUSFS 伪装模块的安装指引。
+
+---
+
+## [1.0] — 项目初始基线
+
+> 上游基线快照，来源于 `xyf1310440474-jpg/houji-bore-kernel` main 分支 2026-11-21 状态
+> （本地基线 commit `b004410`）。以下为此前已存在的功能，非本次优化新增。
+
+### 内核基线
+- Linux 6.1.138 GKI，KMI `android14-11`（小米 14 / houji / SM8650 / 骁龙 8 Gen 3）
+- 基于 LingLuo17/AnyKernel3 构建链，clang LTO
+- 其它：MGLRU、UCLAMP、FQ qdisc
+
+### 调度器
+- BORE v7.0.0（CFS KABI-safe，Masahito Suzuki；android14-6.1 backport 由 dikafarabian/workbench 提供）
+- 设计原则：只改 CFS 调度算法本身，不抢高通 WALT、HyperOS miperf2/perf2-hal/powerkeeper 的 sysfs 控制权
+
+### Root / 隐藏
+- BakaSU（KernelSU 变体）
+- SUSFS v2.4.0（GKI），内核内置 + 管理器内置 SUSFS 管理界面
+
+### 安全
+- CVE-2026-43499 补丁（多内核版本，见 `security_patch/`）
+
+### 构建系统
+- GitHub Actions 多版本 workflow（android12~17 / 5.10~6.18）
+- 入口 `kernel-custom.yml`，`build.yml` / `get-manager.yml` 可复用
+- zram LZ4 NEON、bbg、net 增强等可选组件

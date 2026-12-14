@@ -1,0 +1,1515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>内核附加模块</title>
+<style>
+:root{
+  --bg:#0b0d12; --card:#151922; --card2:#1c2230; --line:#262d3c;
+  --fg:#e9edf5; --dim:#8c96a8; --accent:#4d8dff; --accent2:#6ba1ff;
+  --ok:#34d399; --warn:#fbbf24; --bad:#f87171;
+  --bar:rgba(11,13,18,.88); --shadow:0 8px 24px rgba(0,0,0,.35);
+}
+@media (prefers-color-scheme: light){
+  :root{
+    --bg:#f4f6fa; --card:#ffffff; --card2:#eef2f8; --line:#e1e7f1;
+    --fg:#0f141c; --dim:#5d6a7e; --accent:#2f6fe4; --accent2:#4d8dff;
+    --bar:rgba(244,246,250,.9); --shadow:0 8px 24px rgba(20,40,80,.08);
+  }
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0}
+body{
+  background:var(--bg); color:var(--fg);
+  font:15px/1.5 -apple-system,"PingFang SC","Noto Sans SC",system-ui,sans-serif;
+  padding:0 14px calc(96px + env(safe-area-inset-bottom));
+  max-width:640px; margin:0 auto;
+  transition:background .2s,color .2s;
+}
+h1{font-size:18px;margin:0;font-weight:650;letter-spacing:.2px}
+h1 .sub{color:var(--dim);font-weight:500}
+h2{font-size:15px;margin:0;font-weight:650}
+p{margin:0}
+code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:11.5px;color:var(--dim)}
+
+header{padding:18px 2px 10px}
+.row{display:flex;align-items:center;gap:10px}
+.row.gap{gap:8px;margin-top:10px}
+.row.between{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.dim{color:var(--dim)}
+.small{font-size:12px}
+.tag{
+  font-size:10.5px;font-weight:600;color:var(--accent);
+  background:rgba(77,141,255,.15);border:1px solid rgba(77,141,255,.36);
+  padding:2px 7px;border-radius:6px;vertical-align:2px;margin-left:4px;
+}
+.pill{
+  font-size:10px;font-weight:600;color:var(--dim);border:1px solid var(--line);
+  padding:1px 6px;border-radius:5px;vertical-align:2px;
+}
+
+.card{
+  background:var(--card);border:1px solid var(--line);border-radius:16px;
+  padding:14px;margin-bottom:12px;box-shadow:var(--shadow);
+}
+.cardhead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+.cardhead>div:first-child{min-width:0}
+.cardhead p{margin-top:4px}
+.card>h2{margin-bottom:12px}
+
+/* 开关 */
+.sw{position:relative;width:48px;height:28px;flex:0 0 auto;margin-top:2px}
+.sw input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;z-index:2;cursor:pointer}
+.sw i{position:absolute;inset:0;border-radius:99px;background:var(--line);transition:background .2s}
+.sw i::after{
+  content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;
+  background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.28);transition:transform .2s;
+}
+.sw input:checked + i{background:var(--accent)}
+.sw input:checked + i::after{transform:translateX(20px)}
+.sw input:disabled + i{opacity:.45}
+
+/* 分段 */
+.seg{display:flex;background:var(--card2);border-radius:11px;padding:4px;gap:4px}
+.seg button{
+  flex:1;border:0;background:transparent;color:var(--dim);
+  padding:9px 0;border-radius:8px;font-size:13px;font-weight:600;font-family:inherit;
+  transition:background .16s,color .16s;
+}
+.seg button.on{background:var(--accent);color:#fff}
+.seg button:disabled{opacity:.4}
+
+/* 表单 */
+.field{margin-top:12px}
+.field>label{display:block;font-size:12px;color:var(--dim);margin-bottom:6px}
+input[type=text],input[type=search],select{
+  width:100%;height:40px;padding:0 11px;border-radius:10px;
+  background:var(--card2);border:1px solid var(--line);color:var(--fg);
+  font:13px/1 inherit;font-family:inherit;outline:none;
+}
+input[type=text]:focus,input[type=search]:focus,select:focus{border-color:var(--accent2)}
+select option{background:var(--card);color:var(--fg)}
+input[type=range]{
+  width:100%;height:6px;border-radius:99px;-webkit-appearance:none;appearance:none;
+  background:var(--card2);outline:none;margin:8px 0 2px;
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;width:22px;height:22px;border-radius:50%;
+  background:var(--accent);border:3px solid var(--card);box-shadow:0 1px 4px rgba(0,0,0,.3);
+}
+.hint{font-size:11.5px;color:var(--dim);line-height:1.6;margin-top:8px}
+
+/* 按钮 */
+.btn{
+  flex:1;height:44px;border-radius:12px;border:1px solid var(--line);
+  background:var(--card2);color:var(--fg);font:600 14px/1 inherit;font-family:inherit;
+  transition:opacity .15s,transform .1s;
+}
+.btn:active{transform:scale(.985);opacity:.85}
+.btn:disabled{opacity:.45}
+.btn.primary{background:var(--accent);border-color:transparent;color:#fff}
+.btn.sm{height:38px;font-size:13px;border-radius:10px}
+.iconbtn{
+  width:36px;height:36px;flex:0 0 auto;border-radius:10px;border:1px solid var(--line);
+  background:var(--card2);color:var(--fg);font-size:16px;font-family:inherit;line-height:1;
+}
+
+/* chips */
+.chips{display:flex;flex-wrap:wrap;gap:7px;min-height:8px}
+.chip{
+  display:inline-flex;align-items:center;gap:6px;max-width:100%;
+  background:var(--card2);border:1px solid var(--line);border-radius:99px;
+  padding:5px 6px 5px 11px;font-size:12px;
+}
+.chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:56vw}
+.chip button{
+  border:0;background:transparent;color:var(--dim);font-size:16px;line-height:1;
+  padding:0 3px;font-family:inherit;
+}
+.chip button:active{color:var(--bad)}
+.chip.on{border-color:var(--ok);color:var(--ok)}
+
+/* 指标 */
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.metric{background:var(--card2);border-radius:10px;padding:9px 10px;min-width:0}
+.metric .k{font-size:10.5px;color:var(--dim);white-space:nowrap}
+.metric .v{font-size:15px;font-weight:650;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 温度条 */
+.tempbox{margin-bottom:2px}
+.tbar{height:8px;border-radius:99px;background:var(--card2);overflow:hidden;margin-top:8px}
+.tbar>i{display:block;height:100%;width:0;border-radius:99px;background:var(--ok);transition:width .35s,background .35s}
+#tempv{font-size:17px}
+
+/* 底栏 */
+/* 原来这里用 backdrop-filter:blur(14px)。Android WebView 上这玩意儿会强制
+   每帧对整块区域重新做离屏模糊合成，配上每几秒一次的数据刷新，滚动和点按
+   都会明显掉帧 —— 界面「极其卡顿」的一大半来自这一行。改成不透明底 + 细边框，
+   视觉差别不大，但合成开销直接归零。 */
+.bar{
+  position:fixed;left:0;right:0;bottom:0;z-index:40;
+  padding:10px 14px calc(10px + env(safe-area-inset-bottom));
+  background:var(--bg);
+  border-top:1px solid var(--line);display:flex;gap:9px;
+  max-width:640px;margin:0 auto;
+}
+
+/* 抽屉 */
+.sheet{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.5);display:none;align-items:flex-end}
+.sheet.on{display:flex}
+.sheet .inner{
+  width:100%;max-height:86vh;background:var(--card);
+  border-radius:20px 20px 0 0;padding:14px 14px calc(14px + env(safe-area-inset-bottom));
+  display:flex;flex-direction:column;gap:11px;box-shadow:0 -8px 30px rgba(0,0,0,.3);
+}
+pre{
+  flex:1;overflow:auto;max-height:58vh;margin:0;
+  background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:11px;
+  font:11px/1.6 ui-monospace,"SF Mono",Menlo,monospace;
+  white-space:pre-wrap;word-break:break-all;color:var(--fg);
+}
+.applist{overflow:auto;max-height:52vh;display:flex;flex-direction:column;gap:6px}
+.appitem{
+  display:flex;justify-content:space-between;align-items:center;gap:10px;
+  padding:11px 12px;border-radius:10px;background:var(--card2);border:1px solid var(--line);
+  font:12.5px/1.3 ui-monospace,Menlo,monospace;text-align:left;color:var(--fg);
+  font-family:ui-monospace,Menlo,monospace;
+}
+.appitem small{color:var(--dim);font-size:10.5px;flex:0 0 auto}
+.appitem.added{border-color:var(--ok);color:var(--ok)}
+
+.toast{
+  position:fixed;left:50%;bottom:84px;z-index:70;transform:translate(-50%,10px);
+  background:#11151d;color:#fff;padding:10px 16px;border-radius:11px;
+  font-size:13px;max-width:84vw;text-align:center;opacity:0;pointer-events:none;
+  transition:opacity .2s,transform .2s;box-shadow:0 6px 20px rgba(0,0,0,.35);
+}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+.empty{font-size:12px;color:var(--dim);padding:4px 0}
+.demobar{
+  background:rgba(251,191,36,.13);border:1px solid rgba(251,191,36,.38);
+  color:#d99b0a;border-radius:10px;padding:8px 11px;font-size:11.5px;margin:0 2px 10px;
+}
+@media (prefers-color-scheme: dark){ .demobar{color:#fbbf24} }
+.diag{
+  display:none;
+  background:rgba(239,68,68,.11);border:1px solid rgba(239,68,68,.38);
+  color:#c0392b;border-radius:10px;padding:9px 11px;font-size:11.5px;margin:0 2px 10px;
+  line-height:1.55;word-break:break-all;
+}
+.diag.on{display:block}
+.diag b{font-weight:650}
+.diag code{color:inherit;font-size:10.5px;opacity:.8}
+.diagrow{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+.diagbox{
+  width:100%;margin-top:6px;box-sizing:border-box;
+  font:11px/1.5 ui-monospace,Menlo,Consolas,monospace;
+  color:inherit;background:transparent;
+  border:1px solid currentColor;border-radius:8px;padding:6px 8px;opacity:.85;
+}
+@media (prefers-color-scheme: dark){ .diag{color:#fca5a5} }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="row between">
+    <div style="min-width:0">
+      <h1>内核附加模块<span class="tag" id="ver">—</span></h1>
+      <p class="small" id="devname" style="margin-top:4px">读取中…</p>
+      <p class="dim small" id="devmeta" style="margin-top:2px">—</p>
+    </div>
+    <button class="iconbtn" id="refresh" title="刷新" aria-label="刷新">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px">
+        <path d="M21 12a9 9 0 1 1-3.2-6.9"/><path d="M21 4v5h-5"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<div id="demobar" class="demobar" hidden>预览模式 · 数据为示例，不会执行任何命令。真机请用管理器里的「打开」进入。</div>
+
+<div id="diag" class="diag"></div>
+
+<!-- 性能调度 -->
+<section class="card">
+  <div class="cardhead">
+    <div>
+      <h2>性能调度<span class="pill">BORE</span></h2>
+      <p class="dim small">用档位切换：系统默认=不覆盖内核调度；上游默认=写入 BORE v7 参数。</p>
+    </div>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <label class="dim small" style="min-width:64px">档位</label>
+    <select id="bore-profile">
+      <option value="default">系统默认（不接管）</option>
+      <option value="upstream">上游默认参数</option>
+    </select>
+  </div>
+  <p class="hint" id="bore-hint">—</p>
+</section>
+
+<!-- GPU 场景 -->
+<section class="card">
+  <div class="cardhead">
+    <div>
+      <h2>GPU 场景<span class="pill">Adreno</span></h2>
+      <p class="dim small">进游戏抬频率地板，退出后自动恢复。系统会覆盖写入，本模块持续校验拉回。</p>
+    </div>
+    <label class="sw"><input type="checkbox" id="sw-gpu" data-feature="gpu"><i></i></label>
+  </div>
+
+  <div class="field">
+    <label>游戏时的频率地板</label>
+    <select id="floor"></select>
+    <p class="hint" id="gpu-table">—</p>
+  </div>
+
+  <div class="field">
+    <label>游戏名单</label>
+    <p class="hint" id="pkgs-hint">统一来自 threads.conf 的游戏段（GPU/CPU调频/线程绑核共用一份）。编辑：/data/adb/houji-tweaks/threads.conf，守护自动热加载。</p>
+  </div>
+
+  <div class="grid3" id="gpu-metrics"></div>
+</section>
+
+<!-- CPU 内联调频 -->
+<section class="card">
+  <div class="cardhead">
+    <div>
+      <h2>CPU 内联调频<span class="pill">8Gen3</span></h2>
+      <p class="dim small">不依赖 Scene / FAS：进游戏直接压 CPU 四组频率上限，退出还原。用「档位」切换，选「系统默认」即不接管。下方可展开编辑各档上/下限。</p>
+    </div>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <label class="dim small" style="min-width:64px">档位</label>
+    <select id="freq-profile">
+      <option value="default">系统默认（不接管）</option>
+      <option value="powersave">省电（约90帧）</option>
+      <option value="balance">均衡（推荐起步）</option>
+      <option value="performance">性能</option>
+      <option value="fast">极速</option>
+    </select>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <label class="dim small" style="min-width:96px">升频曲线</label>
+    <label class="sw"><input type="checkbox" id="sw-targetloads" data-feature="targetloads"><i></i></label>
+    <span class="dim small">可选：进游戏写 WALT target_loads，调上限内升频节奏，退出还原。默认关。</span>
+  </div>
+  <details id="freq-editor" style="margin-top:10px">
+    <summary class="dim small" style="cursor:pointer">编辑各档上/下限（kHz）</summary>
+    <div id="freq-edit-body" style="margin-top:10px"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn" id="freq-edit-save">保存档位参数</button>
+      <span class="dim small" style="margin-left:8px">保存后用「档位」切换即时生效</span>
+    </div>
+  </details>
+  <p class="hint" id="freq-hint">—</p>
+</section>
+
+<!-- 智能调度增强（借鉴慕容调度，独立叠加层，默认全关） -->
+<section class="card">
+  <div class="cardhead">
+    <div>
+      <h2>线程优化<span class="pill">Aether 风格 · 语义绑核</span></h2>
+      <p class="dim small">借鉴 Aether_OptExt：按 app 把线程分到不同核层（语义占位符自动适配拓扑 + 优先级匹配 + 渲染护栏）。默认全关；不碰频率（freq 守护独占）</p>
+    </div>
+    <label class="sw"><input type="checkbox" id="sw-smart" data-feature="smart"><i></i></label>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <label class="dim small" style="min-width:96px">线程绑核</label>
+    <label class="sw"><input type="checkbox" id="sw-smartbind" data-feature="smartbind"><i></i></label>
+    <span class="dim small">游戏+日用 app 按线程角色分层；自动探测 e/p/hp 核，渲染护栏防单核饿死；退出还原</span>
+  </div>
+  <p class="hint" id="smart-hint">—</p>
+</section>
+
+<!-- 系统调优 -->
+<section class="card">
+  <div class="cardhead">
+    <div>
+      <h2>系统调优<span class="pill">UFS / 内存 / TCP</span></h2>
+      <p class="dim small">块层队列、预读、zram 换页策略、TCP 拥塞控制。一次性写入，不改频率也不改调度器。</p>
+    </div>
+    <label class="sw"><input type="checkbox" id="sw-perf" data-feature="perf"><i></i></label>
+  </div>
+  <div class="grid3" id="perf-metrics"></div>
+  <p class="hint" id="perf-hint">—</p>
+</section>
+
+<!-- 温控护栏 -->
+<section class="card">
+  <div class="cardhead">
+    <div>
+      <h2>温控护栏</h2>
+      <p class="dim small">超过阈值主动降 GPU 地板，避免「锁高频 → 更热 → 被系统砍更狠」。</p>
+    </div>
+    <label class="sw"><input type="checkbox" id="sw-thermal" data-feature="thermal"><i></i></label>
+  </div>
+
+  <div class="tempbox">
+    <div class="row between"><span class="dim small">GPU 温度</span><b id="tempv">--</b></div>
+    <div class="tbar"><i id="tempbar"></i></div>
+  </div>
+
+  <div class="field">
+    <label>限制阈值 <b id="limitv">78</b> °C</label>
+    <input type="range" id="limit" min="60" max="95" step="1" value="78">
+  </div>
+  <p class="hint" id="thermal-hint">—</p>
+</section>
+
+<!-- SUSFS -->
+<section class="card">
+  <div class="cardhead">
+    <div>
+      <h2>SUSFS 伪装</h2>
+      <p class="dim small">在开机早期下发 uname 伪装与路径隐藏。关闭后需重启才停止下发。</p>
+    </div>
+    <label class="sw"><input type="checkbox" id="sw-susfs" data-feature="susfs"><i></i></label>
+  </div>
+
+  <div class="field">
+    <label>伪装 release</label>
+    <input type="text" id="susfs-rel" spellcheck="false" autocapitalize="off">
+  </div>
+  <div class="field">
+    <label>伪装 version</label>
+    <input type="text" id="susfs-ver" spellcheck="false" autocapitalize="off">
+  </div>
+  <p class="hint" id="susfs-state">—</p>
+  <p class="hint">这两个值必须与官方 boot.img 的 <code>uname -r / uname -v</code> 逐字一致。当前内核真实值是 <code id="real-kernel">—</code>——它正是要伪装掉的内容，不要照着它填。</p>
+
+  <div class="row gap">
+    <button class="btn sm" id="susfs-save">保存并下发</button>
+    <button class="btn sm" id="susfs-show">查看 SUSFS 状态</button>
+  </div>
+</section>
+
+<!-- 系统状态 -->
+<section class="card">
+  <h2>系统状态</h2>
+  <div class="grid3" id="sys-metrics"></div>
+  <div class="row gap">
+    <button class="btn sm" id="btn-restart">重启守护</button>
+    <button class="btn sm" id="btn-restore">全部恢复默认</button>
+  </div>
+</section>
+
+<div class="bar">
+  <button class="btn" id="btn-log">运行日志</button>
+  <button class="btn primary" id="btn-apply">应用全部配置</button>
+</div>
+
+<!-- 日志抽屉 -->
+<div class="sheet" id="sheet-log">
+  <div class="inner">
+    <div class="row between"><b>运行日志</b><button class="iconbtn" data-close>✕</button></div>
+    <div class="seg" id="seg-log">
+      <button data-l="main" class="on">main</button>
+      <button data-l="susfs">susfs</button>
+      <button data-l="bore">bore</button>
+      <button data-l="gpu">gpu</button>
+      <button data-l="thermal">thermal</button>
+    </div>
+    <pre id="logbody">加载中…</pre>
+  </div>
+</div>
+
+<!-- 确认抽屉 -->
+<div class="sheet" id="sheet-ask">
+  <div class="inner">
+    <b id="ask-title">确认</b>
+    <p class="dim small" id="ask-msg">—</p>
+    <div class="row gap" style="margin-top:4px">
+      <button class="btn sm" data-close>取消</button>
+      <button class="btn sm primary" id="ask-ok">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 文本输入抽屉（WebView 里 prompt() 通常不可用，必须自绘） -->
+<div class="sheet" id="sheet-input">
+  <div class="inner">
+    <b id="input-title">输入</b>
+    <input type="text" id="input-val" spellcheck="false" autocapitalize="off">
+    <p class="dim small" id="input-hint">—</p>
+    <div class="row gap" style="margin-top:2px">
+      <button class="btn sm" data-close>取消</button>
+      <button class="btn sm primary" id="input-ok">确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+'use strict';
+
+var $ = function (s) { return document.querySelector(s); };
+var T = { dir: null, data: null, apps: null, busy: false };
+var TIMEOUT = 20000;
+
+/* 电脑上直接打开 index.html?demo=1 可以预览界面（数据为示例，不执行任何命令）。
+   真机不带参数时走真实 ksu.exec，互不影响。 */
+var DEMO = /[?&]demo=1/.test(location.search);
+
+var DEMO_DATA = {
+  module: { id: 'houji_tweaks', ver: 'v1.1.5' },
+  device: { model: 'Xiaomi 14', code: 'houji', android: '15', platform: 'pineapple', kernel: '6.1.138-android14-11-g0c3d559bcd85-ab14529422' },
+  cfg: {
+    susfs: 1, bore: 1, gpu: 1, thermal: 1, info: 1, perf: 1,
+    zram: 0, zram_algo: 'default',
+    memcomp: { available: false, algo: '', stat: '' },
+    bore: 0,
+    freq: 0,
+    freq_profile: 'default',
+    target_loads: 0,
+    smart: 0, smart_bind: 0, smart_sweet: 0, smart_daily: 0,
+    freqtable: 'powersave:1248000,1612800,1075200,2112000,364800,499200,499200,787200|balance:1804800,2438400,1675200,2630400,787200,729600,729600,787200|performance:1804800,2841600,1675200,2995200,1017600,1075200,960000,1017600|fast:1804800,2956800,2572800,3052800,1017600,1286400,1286400,1593600',
+    susfs_release: '6.1.138-android14-11-g0c3d559bcd85-ab14529422',
+    susfs_version: '#1 SMP PREEMPT Wed Dec  3 02:05:30 UTC 2025',
+    bore_profile: 'default', gpu_floor_mhz: 0,
+    gpu_pkgs: 'com.miHoYo.Yuanshen,com.tencent.tmgp.sgame',
+    gpu_poll: 3, gpu_delay: 8, gpu_idle_poll: 10, thermal_limit: 78, thermal_release: 20, thermal_poll: 5
+  },
+  gpu: {
+    present: 1, susfs_bin: 1, bore_ok: 1, gpu_daemon: 1, thermal_daemon: 1,
+    min_pwrlevel: 1, max_pwrlevel: 0, cur_freq: 900000000, min_freq: 900000000, max_freq: 1000000000,
+    governor: 'msm-adreno-tz', busy: '68', idle_timer: 80, floor_lv: 1, ceiling: null,
+    max_mhz: 1000, auto_floor_mhz: 700,
+    avail_node: '/sys/class/kgsl/kgsl-3d0/devfreq/available_frequencies',
+    levels: [
+      { lv: 0, hz: 1000000000, mhz: 1000 }, { lv: 1, hz: 900000000, mhz: 900 },
+      { lv: 2, hz: 800000000, mhz: 800 }, { lv: 3, hz: 700000000, mhz: 700 },
+      { lv: 4, hz: 600000000, mhz: 600 }, { lv: 5, hz: 500000000, mhz: 500 }
+    ]
+  },
+  thermal: { temp: 72, limit: 78, ceiling: null },
+  freq: { enable: 0, profile: 'default', cpuset: 1, target_loads: 0, daemon: 0, p7_max: 2630400 },
+  perf: { ok: 17, total: 19, nodes: 17, sched: 'none', readahead: 512, cc: 'bbr', disk: '/sys/block/sda' },
+  zram: { ratio: 3, algo: 'lz4kd' },
+  conf: '/data/adb/houji-tweaks/config.conf'
+};
+
+var DEMO_APPS = ['com.miHoYo.Yuanshen', 'com.tencent.tmgp.sgame', 'com.miHoYo.hkrpg',
+  'com.tencent.tmgp.pubgmhd', 'com.netease.g78na.gb', 'com.mojang.minecraftpe',
+  'com.tencent.ig', 'com.activision.callofduty.shooter'];
+
+var DEMO_MAP = {
+  GPU_GAME_PKGS: 'gpu_pkgs', GPU_GAME_FLOOR_MHZ: 'gpu_floor_mhz',
+  THERMAL_LIMIT_C: 'thermal_limit', SUSFS_RELEASE: 'susfs_release', SUSFS_VERSION: 'susfs_version'
+};
+var DEMO_NUM = { THERMAL_LIMIT_C: 1, GPU_GAME_FLOOR_MHZ: 1 };
+
+/* 预览模式下让交互也真的改数据，否则切完开关立刻回弹，看着像坏了 */
+function demoExec(cmd) {
+  var out = '', m;
+  if (cmd.indexOf(' json') >= 0) {
+    out = JSON.stringify(DEMO_DATA);
+  } else if (cmd.indexOf('for d in') >= 0) {
+    out = '/data/adb/modules/houji_tweaks\n';
+  } else if (cmd.indexOf('pm list packages') >= 0) {
+    out = DEMO_APPS.join('\n');
+  } else if (cmd.indexOf(' log ') >= 0) {
+    out = '11-21 05:20:01 [gpu] daemon start poll=3s floor=700MHz delay=8s\n' +
+          '11-21 05:20:30 [gpu] enter game com.miHoYo.Yuanshen\n' +
+          '11-21 05:20:30 [gpu] set floor 700MHz level=3 hz=700000000\n' +
+          '11-21 05:21:12 [gpu] hold: min_pwrlevel 5 -> 3\n\n（预览模式，以上为示例日志）';
+  } else if ((m = cmd.match(/feature (susfs|gpu|thermal|info|perf|targetloads) (\d)/))) {
+    DEMO_DATA.cfg[m[1]] = Number(m[2]);
+    if (m[1] === 'perf') DEMO_DATA.perf.nodes = Number(m[2]) ? 17 : 0;
+    if (m[1] === 'targetloads') DEMO_DATA.freq.target_loads = Number(m[2]);
+    out = '预览：' + m[1] + ' -> ' + (m[2] === '1' ? '开' : '关');
+  } else if ((m = cmd.match(/bore (default|upstream)/))) {
+    DEMO_DATA.cfg.bore_profile = m[1];
+    DEMO_DATA.cfg.bore = m[1] === 'default' ? 0 : 1;
+    out = '预览：BORE -> ' + (m[1] === 'default' ? '系统默认' : '上游默认参数');
+  } else if ((m = cmd.match(/freq profile '([^']*)'/))) {
+    DEMO_DATA.freq.profile = m[1];
+    DEMO_DATA.cfg.freq = m[1] === 'default' ? 0 : 1;
+    DEMO_DATA.cfg.freq_profile = m[1];
+    DEMO_DATA.freq.daemon = m[1] === 'default' ? 0 : 1;
+    out = '预览：freq 档位 -> ' + m[1];
+  } else if ((m = cmd.match(/set ([A-Z_]+) '([^']*)'/))) {
+    var k = DEMO_MAP[m[1]];
+    if (k) DEMO_DATA.cfg[k] = DEMO_NUM[m[1]] ? Number(m[2]) : m[2];
+    out = '预览：' + m[1] + ' = ' + m[2];
+  } else if (cmd.indexOf(' apply') >= 0) {
+    out = '预览：全部配置已应用';
+  } else if (cmd.indexOf(' restart') >= 0) {
+    out = '预览：守护已重启';
+  } else if (cmd.indexOf(' restore') >= 0) {
+    out = '预览：已恢复默认';
+  } else {
+    out = '预览模式';
+  }
+  return Promise.resolve({ errno: 0, stdout: out, stderr: '' });
+}
+
+/* ---------------- 与 root shell 通信 ---------------- */
+
+/* 各管理器 ksu.exec 签名不统一，实测踩到过：
+ *   KernelSU 1.0+          exec(cmd, options)  —— 同步返回 {errno,stdout,stderr}
+ *   options 的类型各家不同：省略 / JSON 字符串 / JS 对象，三种都有
+ *   早期 KSU / 部分 fork    exec(cmd, cb) / exec(cmd, opts, cb) —— 异步回调
+ * 传错类型会在 JNI 层抛 "Java exception was raised during method invocation"，
+ * 整页读不到任何数据。所以逐个形态探测，命中后缓存，之后不再试错。 */
+var EXEC_MODE = null;   /* n3 | n2 | n1 */
+var EXEC_TRACE = [];    /* 探测轨迹，失败时给用户看，省得靠猜 */
+var _cbSeq = 0;
+var RCMARK = '__HOUJI_RC__';
+
+function _normResult(a, b, c) {
+  function obj(o) {
+    if (o.errno === undefined && o.stdout === undefined && o.stderr === undefined) return null;
+    return {
+      errno: (o.errno === undefined || o.errno === null) ? 0 : o.errno,
+      stdout: o.stdout == null ? '' : String(o.stdout),
+      stderr: o.stderr == null ? '' : String(o.stderr)
+    };
+  }
+  if (a && typeof a === 'object') return obj(a);
+  if (typeof a === 'string') {
+    var s = a.replace(/^\s+/, '');
+    if (s.charAt(0) === '{') { try { return obj(JSON.parse(s)); } catch (e) { return null; } }
+    return null;
+  }
+  if (typeof a === 'number') {
+    return { errno: a, stdout: b == null ? '' : String(b), stderr: c == null ? '' : String(c) };
+  }
+  return null;
+}
+
+function _parseRC(text) {
+  var i = text.lastIndexOf(RCMARK);
+  if (i < 0) return null;
+  var n = text.slice(i + RCMARK.length).replace(/[^0-9]/g, '');
+  return { errno: n ? parseInt(n, 10) : 0, stdout: text.slice(0, i).replace(/\n$/, '') };
+}
+
+function _fromSync(v) {
+  if (v == null) return null;
+  if (typeof v === 'object') return _normResult(v);
+  var s = String(v);
+  var p = _parseRC(s);
+  if (p) return { errno: p.errno, stdout: p.stdout, stderr: '' };
+  return { errno: 0, stdout: s, stderr: '' };
+}
+
+function exec(cmd) {
+  if (DEMO) return demoExec(cmd);
+  return new Promise(function (resolve) {
+    var K = window.ksu;
+    if (!K || typeof K.exec !== 'function') {
+      return resolve({ errno: -2, stdout: '', stderr: 'NO_KSU' });
+    }
+
+    var done = false, guard = null, cbTimer = null;
+    function fin(r) {
+      if (done) return;
+      done = true;
+      if (guard) clearTimeout(guard);
+      if (cbTimer) clearTimeout(cbTimer);
+      resolve(r || { errno: -1, stdout: '', stderr: 'BAD_RESULT' });
+    }
+    guard = setTimeout(function () { fin({ errno: -3, stdout: '', stderr: 'TIMEOUT' }); }, TIMEOUT);
+
+    /* 回调参数必须是「全局函数名字符串」。传函数对象、或把 JS 对象当 options，
+     * 都会在 JNI 层抛 Java exception —— 这是整页空白的根因，别再改回去。
+     *   n3  exec(cmd, '{}', cbName)  标准形态，errno / stdout / stderr 都齐
+     *   n2  exec(cmd, cbName)        老版本只有两个参数
+     *   n1  exec(cmd)                同步返回纯 stdout，用标记自己拼 errno */
+    var ALL = ['n3', 'n2', 'n1'];
+    var order = EXEC_MODE
+      ? [EXEC_MODE].concat(ALL.filter(function (f) { return f !== EXEC_MODE; }))
+      : ALL.slice();
+    var idx = 0;
+
+    function next() {
+      if (done) return;
+      if (idx >= order.length) {
+        EXEC_MODE = null;
+        return fin({ errno: -4, stdout: '', stderr: 'NO_FORM ' + EXEC_TRACE.join(' | ') });
+      }
+      var f = order[idx++];
+      var actual = (f === 'n1')
+        ? '(' + cmd + ') 2>&1; echo "' + RCMARK + '$?"'
+        : cmd;
+      var cbName = null;
+
+      if (f !== 'n1') {
+        cbName = '__houji_cb' + (++_cbSeq);
+        window[cbName] = function (a, b, c) {
+          if (cbTimer) clearTimeout(cbTimer);
+          try { delete window[cbName]; } catch (e) { window[cbName] = null; }
+          var o = _normResult(a, b, c);
+          if (o) { EXEC_MODE = f; fin(o); }
+          else { EXEC_TRACE.push(f + ':bad'); next(); }
+        };
+      }
+
+      try {
+        var ret;
+        if (f === 'n3') ret = K.exec(actual, '{}', cbName);
+        else if (f === 'n2') ret = K.exec(actual, cbName);
+        else ret = K.exec(actual);
+
+        if (ret && typeof ret.then === 'function') {
+          ret.then(function (r) {
+            var o = _fromSync(r);
+            if (o) { EXEC_MODE = f; fin(o); }
+            else { EXEC_TRACE.push(f + ':empty'); next(); }
+          }, function (e) {
+            EXEC_TRACE.push(f + ':' + ((e && e.message) || e));
+            next();
+          });
+          return;
+        }
+
+        if (f === 'n1') {
+          var o1 = _fromSync(ret);
+          if (o1) { EXEC_MODE = 'n1'; return fin(o1); }
+          EXEC_TRACE.push('n1:no-output');
+          return next();
+        }
+
+        /* 个别实现 n2/n3 也能同步返回对象，一并接受 */
+        if (ret && typeof ret === 'object') {
+          var o2 = _normResult(ret);
+          if (o2) { EXEC_MODE = f; return fin(o2); }
+        }
+        cbTimer = setTimeout(function () {
+          if (done) return;
+          EXEC_TRACE.push(f + ':no-callback');
+          next();
+        }, 4000);
+      } catch (e) {
+        EXEC_TRACE.push(f + ':' + ((e && e.message) || e));
+        next();
+      }
+    }
+    next();
+  });
+}
+
+function q(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+/* 用绝对路径调 sh：模块可能会改 PATH，靠命令名找 shell 不可靠 */
+function tk(args) { return exec('/system/bin/sh ' + T.dir + '/bin/tweaks ' + args); }
+function lastLine(s) {
+  s = String(s || '').replace(/\s+$/, '');
+  if (!s) return '';
+  var a = s.split('\n');
+  return a[a.length - 1];
+}
+
+var toastTimer = null;
+function toast(msg) {
+  var n = $('#toast');
+  n.textContent = msg;
+  n.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { n.classList.remove('on'); }, 2200);
+}
+
+function openSheet(id) { $(id).classList.add('on'); }
+function closeSheet(id) { $(id).classList.remove('on'); }
+
+function ask(title, msg) {
+  return new Promise(function (resolve) {
+    $('#ask-title').textContent = title;
+    $('#ask-msg').textContent = msg;
+    openSheet('#sheet-ask');
+    var ok = $('#ask-ok');
+    var done = false;
+    function finish(v) {
+      if (done) return; done = true;
+      closeSheet('#sheet-ask');
+      ok.onclick = null;
+      $('#sheet-ask').onclick = null;
+      resolve(v);
+    }
+    ok.onclick = function () { finish(true); };
+    $('#sheet-ask').onclick = function (e) { if (e.target === $('#sheet-ask')) finish(false); };
+    $('#sheet-ask').querySelector('[data-close]').onclick = function () { finish(false); };
+  });
+}
+
+/* WebView 的 WebChromeClient 一般没实现 onJsPrompt，prompt() 会静默返回 null，
+   所以任何输入都走自绘抽屉 */
+function inputDialog(title, hint, placeholder, value) {
+  return new Promise(function (resolve) {
+    $('#input-title').textContent = title;
+    $('#input-hint').textContent = hint || '—';
+    var inp = $('#input-val');
+    inp.placeholder = placeholder || '';
+    inp.value = value || '';
+    openSheet('#sheet-input');
+    setTimeout(function () { try { inp.focus(); } catch (e) {} }, 180);
+
+    var done = false;
+    function fin(v) {
+      if (done) return;
+      done = true;
+      closeSheet('#sheet-input');
+      $('#input-ok').onclick = null;
+      inp.onkeydown = null;
+      $('#sheet-input').onclick = null;
+      resolve(v);
+    }
+    $('#input-ok').onclick = function () { fin(inp.value.trim()); };
+    inp.onkeydown = function (e) { if (e.key === 'Enter') fin(inp.value.trim()); };
+    $('#sheet-input').onclick = function (e) { if (e.target === $('#sheet-input')) fin(null); };
+    $('#sheet-input').querySelector('[data-close]').onclick = function () { fin(null); };
+  });
+}
+
+/* ---------------- 模块目录探测 ---------------- */
+
+function findDir() {
+  var cmd = 'for d in /data/adb/modules/houji_tweaks /data/adb/modules_update/houji_tweaks; do ' +
+            '[ -x "$d/bin/tweaks" ] && { echo "$d"; break; }; done';
+  return exec(cmd).then(function (r) {
+    var p = (r.stdout || '').split('\n')[0].trim();
+    return p || '/data/adb/modules/houji_tweaks';
+  });
+}
+
+/* ---------------- 工具 ---------------- */
+
+function mhz(hz) {
+  if (!hz) return '--';
+  return Math.round(Number(hz) / 1e6) + ' MHz';
+}
+function levelOf(d, lv) {
+  /* 返回 Hz：两处调用方都做 Math.round(hz / 1e6) + ' MHz'。
+     以前返回 mhz（已是 MHz），再除 1e6 就成了 0 MHz。 */
+  var ls = d.gpu.levels || [];
+  for (var i = 0; i < ls.length; i++) if (ls[i].lv === lv) return ls[i].hz;
+  return null;
+}
+function metric(k, v, cls) { return { k: k, v: v, cls: cls || '' }; }
+/* 原地更新：只改变化的文字，不重建 DOM。
+   原来每轮 innerHTML='' 再插一遍，等于每 4 秒让整块卡片重新排版一次，
+   配上固定底栏，滚动时掉帧非常明显。 */
+function fill(id, items) {
+  var box = $(id);
+  if (!box) return;
+  while (box.children.length > items.length) box.removeChild(box.lastChild);
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    var cell = box.children[i];
+    if (!cell) {
+      cell = document.createElement('div');
+      cell.className = 'metric';
+      var a = document.createElement('div'); a.className = 'k';
+      var b = document.createElement('div'); b.className = 'v';
+      cell.appendChild(a); cell.appendChild(b);
+      box.appendChild(cell);
+    }
+    var kEl = cell.firstChild, vEl = cell.lastChild;
+    if (kEl.textContent !== it.k) kEl.textContent = it.k;
+    if (vEl.textContent !== it.v) vEl.textContent = it.v;
+    if (vEl.dataset.c !== it.cls) {
+      vEl.dataset.c = it.cls;
+      vEl.style.color = it.cls;
+    }
+  }
+}
+
+/* ---------------- 渲染 ---------------- */
+
+var PROFILE_TEXT = {
+  default: '系统默认：不写 sched_burst_* 参数，调度完全交给内核（推荐）。',
+  upstream: '上游默认参数：offset 24 / scale 1536 / smooth 1 / cache 75ms。'
+};
+
+function render(d) {
+  /* fast 接口只返回会变的部分；把上次的完整数据当底，缺的字段沿用。
+     这样轮询可以用轻量接口，页面又不会因为字段缺失而空白/报错。 */
+  if (T.data && d && !d.device) {
+    var merged = JSON.parse(JSON.stringify(T.data));
+    for (var k in d) {
+      if (k === 'cfg' || k === 'gpu' || k === 'thermal' || k === 'perf') {
+        for (var k2 in d[k]) merged[k][k2] = d[k][k2];
+      } else if (k === 'module') {
+        for (var k3 in d[k]) merged.module[k3] = d.module[k3];
+      } else {
+        merged[k] = d[k];
+      }
+    }
+    d = merged;
+  }
+  T.data = d;
+
+  $('#ver').textContent = d.module.ver || '';
+  var devName = d.device.model || '未知设备';
+  var devCode = d.device.code || '';
+  $('#devname').textContent = (devCode && devCode !== devName)
+    ? devName + ' · ' + devCode
+    : devName;
+  $('#devmeta').textContent = [
+    d.device.platform || '',
+    d.device.android ? ('Android ' + d.device.android) : '',
+    d.device.kernel || ''
+  ].filter(Boolean).join(' · ') || '—';
+  $('#real-kernel').textContent = d.device.kernel || '—';
+
+  /* 开关：环境不支持时只禁用「打开」，不禁用「关闭」——否则用户想关也关不掉 */
+  setSwitch('#sw-susfs', d.cfg.susfs === 1, d.cfg.susfs !== 1 && d.gpu.susfs_bin !== 1);
+  setSwitch('#sw-gpu', d.cfg.gpu === 1, d.gpu.present !== 1);
+  setSwitch('#sw-thermal', d.cfg.thermal === 1, false);
+  setSwitch('#sw-perf', d.cfg.perf === 1, false);
+  setSwitch('#sw-targetloads', (d.freq && d.freq.target_loads === 1) || d.cfg.target_loads === 1, false);
+  /* 智能调度增强（默认全关） */
+  setSwitch('#sw-smart', d.cfg.smart === 1, false);
+  setSwitch('#sw-smartbind', d.cfg.smart_bind === 1, false);
+  var sh = $('#smart-hint');
+  if (sh) {
+    sh.textContent = d.cfg.smart === 1
+      ? ('运行中 · 线程绑核' + (d.cfg.smart_bind === 1 ? '开' : '关') + ' · 游戏+日用按角色分层，频率由 freq 守护独占')
+      : '默认全关 · 按 app 把线程分到 e/p/hp 核层（自动适配拓扑 + 渲染护栏），不碰频率';
+  }
+  /* BORE / ZRAM / freq 均无独立开关：档位即开关，见各自下拉 */
+
+  /* SUSFS 状态一行，避免「开关是开的但其实没下发」这种误判 */
+  var ss = $('#susfs-state');
+  if (d.gpu.susfs_bin !== 1) {
+    ss.textContent = '当前管理器找不到 ksu_susfs，伪装无法下发。需要 KernelSU/APatch + 编译了 CONFIG_KSU_SUSFS 的内核。';
+    ss.style.color = 'var(--warn)';
+  } else if (d.cfg.susfs === 1) {
+    ss.textContent = '已启用：每次开机在 post-fs-data 阶段下发，当前进程看到的 uname 已是伪装值。';
+    ss.style.color = 'var(--ok)';
+  } else {
+    ss.textContent = '已关闭：本次开机已下发的伪装无法撤销，重启后不再下发。';
+    ss.style.color = 'var(--dim)';
+  }
+
+  /* BORE：档位即开关 */
+  var bpEl = $('#bore-profile');
+  var bp = d.cfg.bore_profile || 'default';
+  if (bpEl && document.activeElement !== bpEl) bpEl.value = bp;
+  if (!d.gpu.bore_ok) {
+    $('#bore-hint').textContent = '当前内核没有 sched_burst_* 节点（未编 CONFIG_SCHED_BORE），切档不会生效。';
+  } else {
+    $('#bore-hint').textContent = PROFILE_TEXT[bp] || PROFILE_TEXT.default;
+  }
+
+  /* GPU 地板选项：全部来自本机频率表 */
+  renderFloor(d);
+  renderGpuTable(d);
+
+  /* 包名 */
+  renderPkgs(d);
+
+  /* GPU 指标 */
+  if (d.gpu.present === 1) {
+    /* 地板优先显示守护实际写入的档位；没在游戏里就显示「下次进游戏会用什么」 */
+    var eff;
+    if (d.gpu.floor_lv !== null && d.gpu.floor_lv !== undefined) {
+      var fHz = levelOf(d, d.gpu.floor_lv);
+      eff = fHz ? Math.round(fHz / 1e6) + ' MHz' : ('档 ' + d.gpu.floor_lv);
+    } else if (d.cfg.gpu_floor_mhz === 'adaptive') {
+      eff = '自适应（按占用率）';
+    } else if (d.cfg.gpu_floor_mhz === 0 || d.cfg.gpu_floor_mhz === '0') {
+      eff = d.gpu.auto_floor_mhz ? ('自动 ' + d.gpu.auto_floor_mhz + ' MHz') : '自动';
+    } else if (d.cfg.gpu_floor_mhz) {
+      eff = d.cfg.gpu_floor_mhz + ' MHz';
+    } else {
+      eff = '--';
+    }
+    var busy = d.gpu.busy ? d.gpu.busy + '%' : '--';
+    /* 地板是守护记录的目标档，低负载时实际频率可能低于它（GPU 空闲降到最低档），
+       两者不是同一时刻的读数，标注清楚避免误以为矛盾。 */
+    var floorLabel = '地板(目标)';
+    var curHz = Number(d.gpu.cur_freq) || 0;
+    var fHzNum = levelOf(d, d.gpu.floor_lv);
+    if (fHzNum && curHz > 0 && curHz < fHzNum && d.gpu.floor_lv !== null && d.gpu.floor_lv !== undefined) {
+      floorLabel = '地板(空闲未达)';
+    }
+    fill('#gpu-metrics', [
+      metric('当前频率', mhz(d.gpu.cur_freq)),
+      metric(floorLabel, eff, 'var(--dim)'),
+      metric('占用率', busy, Number(d.gpu.busy) > 90 ? 'var(--warn)' : null)
+    ]);
+  } else {
+    fill('#gpu-metrics', [metric('kgsl', '不可用', 'var(--bad)')]);
+  }
+
+  /* 温控 */
+  var temp = d.thermal.temp;
+  var lim = d.thermal.limit || 78;
+  // 温度合理性校验：只在 5~150°C 区间才采信，防某个 thermal_zone 偶发
+  // 返回原始垃圾读数（曾出现 7704578°C）污染显示与进度条。
+  var tOK = (temp !== null && temp !== undefined && typeof temp === 'number' && temp > 5 && temp < 150);
+  $('#tempv').textContent = tOK ? temp + ' °C' : '--';
+  var pct = tOK ? Math.max(0, Math.min(100, (temp - 30) / (95 - 30) * 100)) : 0;
+  var bar = $('#tempbar');
+  bar.style.width = pct + '%';
+  var tcolor = tOK ? ((temp >= lim) ? 'var(--bad)' : (temp >= lim - 8 ? 'var(--warn)' : 'var(--ok)')) : 'var(--dim)';
+  bar.style.background = tcolor;
+  $('#tempv').style.color = tcolor;
+
+  var limEl = $('#limit');
+  if (document.activeElement !== limEl) {
+    limEl.value = lim;
+    $('#limitv').textContent = lim;
+  }
+  var th = [];
+  th.push(d.gpu.thermal_daemon === 1 ? '守护运行中' : '守护已停止');
+  if (d.gpu.ceiling !== null && d.gpu.ceiling !== undefined) {
+    var cm = levelOf(d, d.gpu.ceiling);
+    th.push('温控已介入，地板被压到 ' + (cm ? Math.round(cm / 1e6) + ' MHz' : '档 ' + d.gpu.ceiling));
+  }
+  if (d.cfg.gpu !== 1) th.push('GPU 场景未开启时本功能不干预频率');
+  $('#thermal-hint').textContent = th.join('；') + '。';
+
+  /* SUSFS 输入框 */
+  var relEl = $('#susfs-rel'), verEl = $('#susfs-ver');
+  /* CPU 内联调频 */
+  var npEl = $('#freq-profile');
+  if (npEl && document.activeElement !== npEl && d.freq && d.freq.profile) npEl.value = d.freq.profile;
+  var nh = $('#freq-hint');
+  if (nh) {
+    var n = d.freq || {};
+    var prof = n.profile || (d.cfg && d.cfg.freq_profile) || 'default';
+    var tlOn = n.target_loads === 1;
+    nh.textContent = prof === 'default'
+      ? '系统默认 · 不压频，频率完全交给系统/温控'
+      : ('档位 ' + prof + ' · P7上限 ' + ((n.p7_max || 0)/1000).toFixed(0) + 'MHz · 守护' + (n.daemon === 1 ? '运行' : '停止') + ' · 升频曲线' + (tlOn ? '开' : '关') + '（进游戏生效）');
+  }
+  renderFreqEditor(d);
+  if (document.activeElement !== relEl) relEl.value = d.cfg.susfs_release || '';
+  if (document.activeElement !== verEl) verEl.value = d.cfg.susfs_version || '';
+
+  /* 系统状态 */
+  fill('#sys-metrics', [
+    metric('zram 压缩比', d.zram.ratio ? d.zram.ratio + 'x' : '--'),
+    metric('GPU 守护', d.gpu.gpu_daemon === 1 ? '运行' : '停止', d.gpu.gpu_daemon === 1 ? 'var(--ok)' : 'var(--dim)'),
+    metric('温控守护', d.gpu.thermal_daemon === 1 ? '运行' : '停止', d.gpu.thermal_daemon === 1 ? 'var(--ok)' : 'var(--dim)')
+  ]);
+
+  /* 系统调优 */
+  renderPerf(d);
+}
+
+function renderPerf(d) {
+  var p = d.perf || {};
+  var on = d.cfg.perf === 1;
+  fill('#perf-metrics', [
+    metric('io 调度', p.sched || '--'),
+    metric('预读', p.readahead ? p.readahead + ' KB' : '--'),
+    metric('TCP', p.cc || '--')
+  ]);
+  var h = $('#perf-hint');
+  if (!on) {
+    h.textContent = '已关闭。打开后写入 UFS 队列 / 内存换页 / TCP 参数，不改频率也不改调度器，随时可还原。';
+  } else if (p.nodes) {
+    h.textContent = '已接管 ' + p.nodes + ' 个节点' +
+      (p.total ? '（上次应用 ' + p.ok + '/' + p.total + ' 项生效）' : '') +
+      (p.disk ? '，主盘 ' + p.disk.split('/').pop() : '') + '。';
+  } else {
+    h.textContent = '开关是开的，但还没有节点被写入 —— 可能这台机器的节点路径不在这套规则里，点下面的「应用全部配置」重试一次。';
+  }
+}
+
+/* 各档频率表可视化编辑：解析 cfg.freqtable -> 表单 */
+var FREQ_KEY_MAP = {
+  powersave:'PS', balance:'BL', performance:'PF', fast:'FT'
+};
+function parseFreqTable(str) {
+  var out = {};
+  (str || '').split('|').forEach(function (seg) {
+    var kv = seg.split(':');
+    if (kv.length === 2) out[kv[0]] = kv[1].split(',').map(Number);
+  });
+  return out;
+}
+function renderFreqEditor(d) {
+  var box = $('#freq-edit-body');
+  if (!box) return;
+  if (box.dataset.filled === '1') return;  /* 只渲染一次，避免覆盖用户正在输入的 */
+  var tbl = parseFreqTable(d.cfg && d.cfg.freqtable);
+  var modes = ['powersave','balance','performance','fast'];
+  var labels = ['p0上','p2上','p5上','p7上','p0下','p2下','p5下','p7下'];
+  var html = '<div class="dim small" style="margin-bottom:6px">列顺序：' + labels.join(' / ') + '</div>';
+  modes.forEach(function (m) {
+    var v = tbl[m] || [0,0,0,0,0,0,0,0];
+    html += '<div class="row" style="margin-top:6px;flex-wrap:wrap">';
+    html += '<label class="dim small" style="min-width:64px">' + m + '</label>';
+    for (var i = 0; i < 8; i++) {
+      html += '<input type="number" class="freq-cell" data-mode="' + m + '" data-idx="' + i + '" value="' + v[i] + '" style="width:88px;margin:2px" title="' + labels[i] + '">';
+    }
+    html += '</div>';
+  });
+  box.innerHTML = html;
+  box.dataset.filled = '1';
+}
+function saveFreqEditor() {
+  var cells = document.querySelectorAll('.freq-cell');
+  if (!cells.length) return;
+  var jobs = [];
+  cells.forEach(function (inp) {
+    var mode = inp.dataset.mode, idx = +inp.dataset.idx;
+    var val = parseInt(inp.value, 10);
+    if (!isFinite(val) || val < 0) return;
+    var pre = FREQ_KEY_MAP[mode];
+    var suf = ['P0','P2','P5','P7','L0','L2','L5','L7'][idx];
+    jobs.push('set FREQ_' + pre + '_' + suf + ' ' + val);
+  });
+  if (!jobs.length) { toast('没有可保存的值'); return; }
+  var btn = $('#freq-edit-save');
+  if (btn) { btn.disabled = true; }
+  /* 逐条写配置（set 是幂等的 conf_set），串行避免竞态 */
+  var i = 0;
+  function next() {
+    if (i >= jobs.length) {
+      if (btn) { btn.disabled = false; }
+      toast('已保存 ' + jobs.length + ' 项，切换档位即时生效');
+      refresh(true, true);
+      return;
+    }
+    var cmd = jobs[i++];
+    tk(cmd).then(function () { next(); }, function () { next(); });
+  }
+  next();
+}
+
+function setSwitch(sel, on, disabled) {
+  var el = $(sel);
+  if (!el) return;
+  /* 用户刚点过的开关还在等服务端结果，不要用本轮旧数据把它拨回去。
+     这就是「开了又自己关掉」在界面上的那一半原因。 */
+  if (el.dataset.pending === '1') return;
+  if (el.checked !== !!on) el.checked = !!on;
+  el.disabled = !!disabled;
+}
+
+function renderFloor(d) {
+  var sel = $('#floor');
+  var ls = d.gpu.levels || [];
+  /* 选项完全由本机频率表生成，另加一项「自动」；不写死任何频率数字 */
+  var sig = ls.map(function (l) { return l.mhz; }).join(',') + '|auto:' + (d.gpu.auto_floor_mhz || 0) + '|adaptive';
+  if (sel.dataset.sig !== sig) {
+    sel.innerHTML = '';
+    var autoOp = document.createElement('option');
+    autoOp.value = '0';
+    autoOp.textContent = '自动 · 本机最高档的 70%' +
+      (d.gpu.auto_floor_mhz ? '（≈ ' + d.gpu.auto_floor_mhz + ' MHz）' : '');
+    sel.appendChild(autoOp);
+    var adaptOp = document.createElement('option');
+    adaptOp.value = 'adaptive';
+    adaptOp.textContent = '自适应 · 按 GPU 占用率动态调档（省电/防掉帧）';
+    sel.appendChild(adaptOp);
+
+    ls.forEach(function (l) {
+      var op = document.createElement('option');
+      op.value = String(l.mhz);
+      var tail = l.lv === 0 ? '（最高）' : (l.lv === ls.length - 1 ? '（最低）' : '');
+      op.textContent = l.mhz + ' MHz' + tail;
+      sel.appendChild(op);
+    });
+    if (!ls.length) {
+      var o = document.createElement('option');
+      o.textContent = '读不到本机频率表';
+      o.value = '';
+      sel.appendChild(o);
+    }
+    sel.dataset.sig = sig;
+  }
+  if (document.activeElement === sel) return;
+
+  var want = String(d.cfg.gpu_floor_mhz === 0 || d.cfg.gpu_floor_mhz === '0' || d.cfg.gpu_floor_mhz === null ? '0' : d.cfg.gpu_floor_mhz);
+  if (want === 'adaptive') { sel.value = 'adaptive'; return; }
+  if (want === '0') { sel.value = '0'; return; }
+  if (ls.some(function (l) { return String(l.mhz) === want; })) {
+    sel.value = want;
+  } else if (ls.length) {
+    /* 指定的频率不在本机表里时，落到最接近的一档 */
+    var target = Number(want) || 0, best = ls[0], bd = -1;
+    ls.forEach(function (l) {
+      var dist = Math.abs(l.mhz - target);
+      if (bd < 0 || dist < bd) { bd = dist; best = l; }
+    });
+    sel.value = String(best.mhz);
+  }
+}
+
+function renderGpuTable(d) {
+  var el = $('#gpu-table');
+  if (!el) return;
+  if (d.gpu.present !== 1) {
+    el.textContent = '读不到 kgsl 节点，地板设置不会生效。';
+    el.style.color = 'var(--warn)';
+    return;
+  }
+  if (!d.gpu.avail_node) {
+    el.textContent = '找不到 available_frequencies，无法读取本机频率档位，地板设置会被拒绝。';
+    el.style.color = 'var(--warn)';
+    return;
+  }
+  el.textContent = '频率表读自 ' + d.gpu.avail_node +
+    '（' + (d.gpu.levels || []).length + ' 档，最高 ' + (d.gpu.max_mhz || '?') + ' MHz，档位 0 = 最高频）';
+  el.style.color = 'var(--dim)';
+}
+
+function renderPkgs(d) {
+  var hint = $('#pkgs-hint');
+  if (!hint) return;
+  /* 游戏名单统一来自 threads.conf 游戏段；这里只提示数量与位置，不再提供编辑。 */
+  var n = 0;
+  var ft = (window.__freqtable || '');
+  hint.textContent = '统一来自 threads.conf 游戏段（GPU/CPU调频/线程绑核共用一份）。编辑：/data/adb/houji-tweaks/threads.conf，守护自动热加载。';
+}
+
+/* ---------------- 数据刷新 ---------------- */
+
+/* ---------------- 顶部诊断条 ---------------- */
+/* 读不到数据时不能只弹一句 toast：页面上全是「—」用户无法判断是
+ * 权限问题、命令失败还是解析失败。这里把原因和探测轨迹留在页面上。 */
+function escHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+/* 诊断信息落盘到 /sdcard：页面显示不正常时，仍可用 adb pull 取到真实上下文 */
+function diagText(extra) {
+  var L = [];
+  L.push('# 内核附加模块 诊断');
+  L.push('time  : ' + new Date().toString());
+  L.push('url   : ' + location.href);
+  L.push('demo  : ' + DEMO);
+  L.push('mode  : ' + (EXEC_MODE || '(未命中)'));
+  L.push('trace : ' + (EXEC_TRACE.join(' | ') || '-'));
+  L.push('dir   : ' + (T.dir || '-'));
+  L.push('ua    : ' + navigator.userAgent);
+  if (extra) L.push('note  : ' + extra);
+  return L.join('\n');
+}
+
+function exportDiag() {
+  var txt = diagText();
+  var path = '/sdcard/Download/houji-diag.txt';
+  var dir = T.dir || '/data/adb/modules/houji_tweaks';
+  toast('正在导出…');
+  return exec('mkdir -p /sdcard/Download; printf "%s\\n" ' + q(txt) + ' > ' + path +
+    '; echo "--- tweaks json ---" >> ' + path +
+    '; /system/bin/sh ' + dir + '/bin/tweaks json >> ' + path + ' 2>&1; echo __DIAG_OK__')
+    .then(function (r) {
+      if (r && /__DIAG_OK__/.test(r.stdout || '')) {
+        toast('已导出到 ' + path);
+        return;
+      }
+      /* exec 本身不可用时，把内容摊在页面上，至少能长按复制 */
+      showDiag('导出失败：exec 用不了',
+        '下面是诊断内容，可长按选择复制：<textarea class="diagbox" rows="7" readonly>' +
+        escHtml(txt) + '</textarea>');
+    });
+}
+
+function showDiag(title, detail) {
+  var n = $('#diag');
+  if (!n) return;
+  n.innerHTML = '<b>' + escHtml(title) + '</b><br>' + detail +
+    '<div class="diagrow"><button class="btn sm" id="diag-save">导出诊断</button>' +
+    '<span class="dim small">写入 /sdcard/Download/houji-diag.txt</span></div>';
+  n.classList.add('on');
+  var b = $('#diag-save');
+  if (b) b.onclick = exportDiag;
+}
+function hideDiag() {
+  var n = $('#diag');
+  if (n) n.classList.remove('on');
+}
+
+var _inflight = null;
+function refresh(silent, full) {
+  if (!T.dir) return Promise.resolve();
+  /* 轮询走 fast（只读文件+几个节点，实测 300ms），
+     只有首次进入、切开关后的强制刷新才跑全量 json（900ms 起）。
+     原来每 6 秒一次 json，su 通道下每次近 1 秒，WebView 的 JNI 通道
+     被这些 fork 占住 —— 用户点开关时的卡顿就来自这里。 */
+  var cmd = full ? 'json' : 'fast';
+  /* 单飞：一次查询还没回来就不要再发第二次。
+     原来没有这层保护，机器一慢（单次 >4s），4 秒一次的轮询就会叠加成
+     好几个并发 exec，WebView 的 JNI 通道被占满，整页就卡死了。 */
+  if (_inflight) return _inflight;
+  _inflight = tk(cmd).then(function (r) {
+    if (r.errno === -2) {
+      showDiag('这个界面拿不到 root',
+        'WebView 里没有 ksu 对象。请从 KernelSU / APatch 的模块卡片点「打开」进入；' +
+        '直接用浏览器或第三方 WebView 打开页面是调不到 root 的。');
+      return;
+    }
+    if (r.errno === -3) {
+      if (!silent) toast('读取超时，请下拉重试');
+      return;
+    }
+    if (r.errno === -4) {
+      showDiag('管理器的 exec 调用不上',
+        '已依次尝试多种调用形态，全部失败：<br><code>' + escHtml(EXEC_TRACE.join(' | ')) + '</code>');
+      return;
+    }
+    var out = (r.stdout || '').trim();
+    if (!out) {
+      showDiag('命令没有输出',
+        'rc=' + escHtml(r.errno) + '　<code>' + escHtml(lastLine(r.stderr) || '(stderr 为空)') + '</code>');
+      return;
+    }
+    try {
+      render(JSON.parse(out));
+      EXEC_TRACE = [];
+      hideDiag();
+    } catch (e) {
+      showDiag('状态数据解析失败',
+        '<code>' + escHtml((e && e.message) || e) + '</code><br>原始输出前 160 字符：<br><code>' +
+        escHtml(out.slice(0, 160)) + '</code>');
+    }
+  });
+  _inflight = _inflight.then(function (v) { _inflight = null; return v; },
+                             function (e) { _inflight = null; throw e; });
+  return _inflight;
+}
+
+/* ---------------- 交互 ---------------- */
+
+function bindSwitch() {
+  var feSave = $('#freq-edit-save');
+  if (feSave) feSave.addEventListener('click', saveFreqEditor);
+  var bpSel = $('#bore-profile');
+  if (bpSel) bpSel.addEventListener('change', function () {
+    if (T.busy) return;
+    T.busy = true;
+    tk('bore ' + q(bpSel.value)).then(function (r) {
+      T.busy = false;
+      toast(r.errno === 0
+        ? (bpSel.value === 'default' ? '已切回系统默认（不接管内核调度）' : 'BORE -> 上游默认参数')
+        : '切换失败');
+      refresh(true, true);
+    });
+  });
+  var npSel = $('#freq-profile');
+  if (npSel) npSel.addEventListener('change', function () {
+    if (T.busy) return;
+    T.busy = true;
+    tk('freq profile ' + q(npSel.value)).then(function (r) {
+      T.busy = false;
+      var msg = lastLine(r.stdout) || lastLine(r.stderr);
+      toast(r.errno === 0
+        ? (npSel.value === 'default' ? '已切回系统默认（不接管）' : '调频档位 -> ' + npSel.value)
+        : (msg || '切换失败'));
+      refresh(true, true);
+    });
+  });
+  document.querySelectorAll('input[data-feature]').forEach(function (inp) {
+    inp.addEventListener('change', function () {
+      var f = inp.dataset.feature;
+      var v = inp.checked ? 1 : 0;
+      inp.dataset.pending = '1';   /* 让 render 别用旧数据改写它 */
+      inp.disabled = true;
+      T.busy = true;
+      tk('feature ' + f + ' ' + v).then(function (r) {
+        T.busy = false;
+        var msg = lastLine(r.stdout) || lastLine(r.stderr);
+        return refresh(true, true).then(function () {
+          inp.dataset.pending = '';
+          inp.disabled = false;
+          if (r.errno === 0) {
+            toast(msg || '已生效');
+          } else if (f === 'gpu' && r.errno === 3) {
+            /* 名单为空：引导去编辑 threads.conf 游戏段 */
+            toast('请在 threads.conf 游戏段添加游戏包名');
+          } else {
+            toast(msg || ('操作失败 rc=' + r.errno));
+          }
+        });
+      });
+    });
+  });
+}
+
+
+function bindFloor() {
+  $('#floor').addEventListener('change', function (e) {
+    var v = e.target.value;
+    if (v === '') return;
+    T.busy = true;
+    /* 自动项走 gpu floor auto，让后端按本机表算完再回显；指定值直接写配置 */
+    var p = (v === '0') ? tk('gpu floor auto') : ((v === 'adaptive') ? tk('gpu floor adaptive') : tk('set GPU_GAME_FLOOR_MHZ ' + q(v)));
+    p.then(function () {
+      /* 守护进程在启动时读一次地板值，改完必须重启才生效 */
+      if (T.data && T.data.cfg.gpu === 1) return tk('feature gpu 1');
+    }).then(function () {
+      T.busy = false;
+      toast(v === 'adaptive' ? '地板 -> 自适应（按占用率动态调）' : (v === '0' ? '地板 -> 自动（跟随本机频率表）' : ('地板 -> ' + v + ' MHz')));
+      return refresh(true);
+    });
+  });
+}
+
+function bindLimit() {
+  var el = $('#limit');
+  el.addEventListener('input', function () { $('#limitv').textContent = el.value; });
+  el.addEventListener('change', function () {
+    var v = el.value;
+    T.busy = true;
+    tk('set THERMAL_LIMIT_C ' + q(v)).then(function () {
+      if (T.data && T.data.cfg.thermal === 1) return tk('feature thermal 1');
+    }).then(function () {
+      T.busy = false;
+      toast('温控阈值 -> ' + v + ' °C');
+      return refresh(true);
+    });
+  });
+}
+
+function bindSheets() {
+  document.querySelectorAll('.sheet [data-close]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      b.closest('.sheet').classList.remove('on');
+    });
+  });
+  document.querySelectorAll('.sheet').forEach(function (s) {
+    s.addEventListener('click', function (e) { if (e.target === s) s.classList.remove('on'); });
+  });
+
+  $('#btn-log').onclick = function () {
+    openSheet('#sheet-log');
+    showLog('main');
+    var seg = $('#seg-log');
+    seg.querySelectorAll('button').forEach(function (b) { b.classList.remove('on'); });
+    seg.querySelector('button[data-l="main"]').classList.add('on');
+  };
+  $('#seg-log').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-l]');
+    if (!b) return;
+    $('#seg-log').querySelectorAll('button').forEach(function (x) { x.classList.remove('on'); });
+    b.classList.add('on');
+    showLog(b.dataset.l);
+  });
+
+}
+
+function showLog(name) {
+  $('#logbody').textContent = '加载中…';
+  tk('log ' + name).then(function (r) {
+    var body = $('#logbody');
+    body.textContent = (r.stdout || '').trim() || ('（' + name + '.log 为空）');
+    body.scrollTop = body.scrollHeight;
+  });
+}
+
+function bindMisc() {
+  $('#refresh').onclick = function () {
+    refresh(false).then(function () { toast('已刷新'); });
+  };
+
+  $('#btn-apply').onclick = function () {
+    if (T.busy) return;
+    T.busy = true;
+    var b = $('#btn-apply');
+    b.disabled = true;
+    b.textContent = '应用中…';
+    tk('apply').then(function (r) {
+      T.busy = false;
+      b.disabled = false;
+      b.textContent = '应用全部配置';
+      toast(r.errno === 0
+        ? (lastLine(r.stdout) || '已应用')
+        : (lastLine(r.stderr) || '部分功能失败，见日志'));
+      return refresh(true);
+    });
+  };
+
+  $('#btn-restart').onclick = function () {
+    T.busy = true;
+    tk('restart').then(function (r) {
+      T.busy = false;
+      toast(lastLine(r.stdout) || '守护已重启');
+      return refresh(true);
+    });
+  };
+
+  $('#btn-restore').onclick = function () {
+    ask('全部恢复默认？', '会停止 GPU 与温控守护、把 GPU 节点还原成开机快照、BORE 回到 stock。配置文件里的开关不变。').then(function (ok) {
+      if (!ok) return;
+      T.busy = true;
+      tk('restore').then(function (r) {
+        T.busy = false;
+        toast(lastLine(r.stdout) || '已恢复');
+        return refresh(true);
+      });
+    });
+  };
+
+  $('#susfs-save').onclick = function () {
+    var rel = $('#susfs-rel').value.trim();
+    var ver = $('#susfs-ver').value.trim();
+    if (!rel) { toast('release 不能为空'); return; }
+    T.busy = true;
+    tk('set SUSFS_RELEASE ' + q(rel))
+      .then(function () { return tk('set SUSFS_VERSION ' + q(ver)); })
+      .then(function () { return tk('feature susfs 1'); })
+      .then(function (r) {
+        T.busy = false;
+        toast(r.errno === 0 ? (lastLine(r.stdout) || '已下发') : (lastLine(r.stdout) || '下发失败'));
+        return refresh(true);
+      });
+  };
+
+  $('#susfs-show').onclick = function () {
+    openSheet('#sheet-log');
+    $('#seg-log').querySelectorAll('button').forEach(function (b) { b.classList.remove('on'); });
+    $('#logbody').textContent = '读取中…';
+    var cmd = 'for p in /data/adb/ksu/bin/ksu_susfs /data/adb/ksud/bin/ksu_susfs ' +
+              '/data/adb/ap/bin/ksu_susfs /system/bin/ksu_susfs; do ' +
+              'if [ -x "$p" ]; then echo "# $p"; "$p" show 2>&1 | head -40; exit 0; fi; done; ' +
+              'echo "未找到 ksu_susfs，当前管理器可能不支持 SUSFS"';
+    exec(cmd).then(function (r) {
+      var body = $('#logbody');
+      body.textContent = (r.stdout || '').trim() || lastLine(r.stderr) || '（无输出）';
+      body.scrollTop = 0;
+    });
+  };
+}
+
+/* ---------------- 启动 ---------------- */
+
+function boot() {
+  if (DEMO) {
+    var db = $('#demobar');
+    if (db) db.hidden = false;
+  }
+  bindSwitch();
+  bindFloor();
+  bindLimit();
+  bindSheets();
+  bindMisc();
+
+  findDir().then(function (dir) {
+    T.dir = dir;
+    return refresh(false, true);
+  }).then(function () {
+    if (window.ksu && typeof window.ksu.fullScreen === 'function') {
+      try { window.ksu.fullScreen(true); } catch (e) {}
+    }
+    /* 只读轮询：页面可见时 6 秒一次。每次查询都要 fork 一串 shell，
+       没必要 4 秒来一趟；切回前台时立刻补一次，用户感觉不到延迟。 */
+    setInterval(function () {
+      if (!document.hidden && !T.busy) refresh(true);
+    }, 6000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && !T.busy) refresh(true);
+    });
+  });
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+else boot();
+
+})();
+</script>
+</body>
+</html>
