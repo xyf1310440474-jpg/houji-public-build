@@ -760,6 +760,11 @@ jobs:
           else
             AK3_NAME="${{ inputs.ksu_variant }}_kernel-${CONFIG}"
           fi
+          # ★ 防错刷：memcomp 版产物名加醒目前缀（下载/刷入时一眼区分）
+          if [ "${{ inputs.use_memcomp }}" = "true" ]; then
+            AK3_NAME="MEMCOMP-EXPERIMENTAL-${AK3_NAME}"
+            echo "::notice title=实验版本::这是 memcomp 实验内核，可能无法开机，请确认再刷"
+          fi
           echo "AK3_NAME=$AK3_NAME" >> $GITHUB_ENV
           echo "AnyKernel3 命名: $AK3_NAME"
 
@@ -1996,7 +2001,12 @@ jobs:
             esac
 
             if [ "${{ inputs.kernel_version }}" = "6.1" ]; then
-              KMI_LOCAL="-${KMI_TAG}-houji-BORE-R4"
+              # ★ 防错刷：memcomp 版在内核名里打醒目标识（uname -r 一眼可辨）
+              if [ "${{ inputs.use_memcomp }}" = "true" ]; then
+                KMI_LOCAL="-${KMI_TAG}-houji-MEMCOMP-EXPERIMENTAL"
+              else
+                KMI_LOCAL="-${KMI_TAG}-houji-BORE-R4"
+              fi
               sed -i "\$s|echo \"\$res\"|echo \"${KMI_LOCAL}\"|" ./scripts/setlocalversion 2>/dev/null || true
               sed -i "/^CONFIG_LOCALVERSION=/ s/=\"[^\"]*\"/=\"${KMI_LOCAL}\"/" ./arch/arm64/configs/gki_defconfig 2>/dev/null || true
             else
