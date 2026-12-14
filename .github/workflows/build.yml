@@ -1222,9 +1222,12 @@ jobs:
           fi
 
       - name: 配置 ZRAM LZ4 补丁栈
-        # OS4/Android 17 上只要动了 zram 压缩算法就会无限重启（4c 实锤）。
-        # 永久禁用本步骤：不打 LZ4/LZ4KD/LZ4K-OPlus 补丁栈，保持内核官方默认。
-        if: false
+        # 历史：OS4/Android 17 上动 zram 压缩算法会无限重启（4c 实锤）。
+        # 根因已查明：LZ4 补丁栈改了符号上下文 → genksyms 产出新 CRC →
+        # HyperOS 厂商模块 node_cache.ko 带官方 CRC → 拒载 → init 自杀 panic。
+        # 解法见后续「还原 LZ4 符号官方 CRC」步骤（a17_crc_restore.py 覆写 __kcrctab）。
+        # 因此本步骤改为跟随 use_zram 开关，不再永久禁用。
+        if: inputs.use_zram
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           # 6.12 及以上暂无上游 ZRAM 补丁源，直接跳过，避免被当成资源缺失中断构建
@@ -1376,8 +1379,8 @@ jobs:
           ensure_line_once "$XIAOMI_SYMBOL_LIST" "device_find_any_child"
 
       - name: 配置 ZRAM 选项
-        # 同上：OS4 禁用任何 zram 算法/后端配置注入。
-        if: false
+        # 同上：跟随 use_zram；CRC 由后续还原步骤修正。
+        if: inputs.use_zram
         run: |
           CONFIG_FILE="$DEFCONFIG"
 
@@ -2202,6 +2205,31 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
           compression-level: 9
+
+      - name: 还原 LZ4 符号官方 CRC（修复 ZRAM 补丁栈导致的厂商模块 CRC 拒载）
+        # 只在启用 zram 时执行：未启用时 lib/lz4 随 zram 仍为模块，Image 内无 LZ4 导出符号。
+        # 原理：zram 补丁栈改了 LZ4 符号上下文 → genksyms 产出新 CRC → HyperOS 厂商模块
+        # (node_cache.ko 等) 带官方 CRC 拒载 → "Unknown symbol LZ4_decompress_safe (err -22)"
+        # → "Attempted to kill init!" panic 重启。这里把 __kcrctab 槽覆写成官方值。
+        if: inputs.use_zram
+        run: |
+          case "${{ inputs.kernel_version }}" in
+            6.1|6.6) ;;
+            *)
+              echo "::warning title=CRC 还原跳过::内置官方 CRC 表仅覆盖 6.1 与 6.6；${{ inputs.kernel_version }} 开 zram 时厂商模块可能仍拒载"
+              exit 0
+              ;;
+          esac
+          if [ "${{ inputs.android_version }}" == "android12" ] || [ "${{ inputs.android_version }}" == "android13" ]; then
+            TARGET_PATH="$KERNEL_ROOT/out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/dist"
+          else
+            TARGET_PATH="$KERNEL_ROOT/bazel-bin/common/kernel_aarch64"
+          fi
+          if [ ! -f "$TARGET_PATH/Image" ]; then
+            echo "::error::未找到 $TARGET_PATH/Image，无法执行 LZ4 CRC 还原"
+            exit 1
+          fi
+          python3 "$GITHUB_WORKSPACE/scripts/crc_fix/a17_crc_restore.py" "$TARGET_PATH/Image" "${{ inputs.kernel_version }}"
 
       - name: 准备 Boot 镜像
         run: |
