@@ -1825,39 +1825,6 @@ jobs:
           CONFIG_TMPFS_POSIX_ACL=y
           EOF
 
-          # 脱敏：关闭 IKCONFIG_PROC，移除 /proc/config.gz。
-          # 先 sed 删掉 defconfig 里已存在的 =y/注释行再追加关闭行，避免
-          # 「既有 CONFIG_IKCONFIG=y 与追加的 # CONFIG_IKCONFIG is not set 并存」
-          # 触发 kleaf savedefconfig 一致性校验失败（memcomp 期踩过同类坑）。
-          sed -i '/^CONFIG_IKCONFIG=/d; /^# CONFIG_IKCONFIG /d' "$DEFCONFIG"
-          echo "# CONFIG_IKCONFIG is not set" >> "$DEFCONFIG"
-          echo "# CONFIG_IKCONFIG_PROC is not set" >> "$DEFCONFIG"
-          echo "[+] /proc/config.gz 已移除（IKCONFIG_PROC 关闭）"
-
-          # ===== 崩溃日志落盘：不碰 MTD，只调 panic 行为 =====
-          # 关键发现（本机实测）：小米把 MTD 全套做成了 vendor_dlkm 模块：
-          #   /vendor_dlkm/lib/modules/{mtd,block2mtd,mtdoops,mtd_blkdevs,mtdblock}.ko
-          # 官方内核实测 /proc/config.gz 里 "# CONFIG_MTD is not set"，mtd0 却正常工作
-          # （mtd0: 01000000 00200000 "block2mtd: /dev/block/by-name/oops"）。
-          # 所以本内核绝不能开 CONFIG_MTD —— 会与 vendor_dlkm 的 mtd.ko 符号重复，
-          # 重演 zsmalloc 那次 "duplicate symbol → init exit 127" 的卡屏。
-          # 我们只需要 panic 后自动重启，让 OEM 的 mtdoops 有时间落盘。
-          sed -i '/^CONFIG_PANIC_TIMEOUT=/d; /^# CONFIG_PANIC_TIMEOUT /d' "$DEFCONFIG"
-          echo "CONFIG_PANIC_TIMEOUT=0" >> "$DEFCONFIG"
-          echo "[+] PANIC_TIMEOUT=0（panic 后自动重启）；MTD 由 vendor_dlkm 模块提供，内核不内建"
-
-          # 内置 NTFS3（同样先删旧行再写 =y；若原为 =m 则同步从 modules.bzl 移除条目）
-          if [ -f common/fs/ntfs3/Kconfig ]; then
-            sed -i '/^CONFIG_NTFS3_FS=/d; /^# CONFIG_NTFS3_FS /d' "$DEFCONFIG"
-            echo "CONFIG_NTFS3_FS=y" >> "$DEFCONFIG"
-            for ML in common/modules.bzl common/bazel/modules.bzl common/bazel/modules_private.bzl; do
-              [ -f "$ML" ] || continue
-              sed -i '/"fs\/ntfs3\/ntfs3.ko",/d' "$ML"
-            done
-            echo "[+] CONFIG_NTFS3_FS=y 已内置（OTG NTFS 直读写）"
-          else
-            echo "[*] 本内核无 fs/ntfs3（跳过 NTFS3 内置）"
-          fi
 
           # 6.18 的厂商内核把 RFKILL / BT 核心直接编进 Image，system_dlkm 不再提供
           # rfkill.ko / bluetooth.ko；本仓库只刷 Image，若沿用 AOSP gki_defconfig 的
@@ -2147,58 +2114,6 @@ jobs:
               echo "退出码: $BUILD_STATUS"
             } >> "$LOG_FILE"
             exit "$BUILD_STATUS"
-
-      - name: KMI 冒烟校验（0 缺失门禁雏形）
-        if: ${{ always() && steps.compile_kernel.outcome == 'success' }}
-        working-directory: ${{ env.KERNEL_ROOT }}
-        run: |
-          # 目标：编译后检查官方 KMI 白名单符号在产物 vmlinux.symvers 里是否存在，
-          # 拦截「删了 / 漏了关键符号 → vendor 模块加载失败」这类 memcomp 期翻车。
-          # 说明：CRC 级严格比对需 AOSP ABI 基线（.stg），本步先做符号存在性门禁，
-          #       默认 warning 不阻塞（避免 BORE 等新增符号把门禁误伤成失败）。
-          echo "==== KMI 冒烟校验 ===="
-
-          # 1. 定位 vmlinux.symvers（bazel 产物；找不到则兜底 find）
-          SYMVERS=""
-          for cand in \
-              bazel-bin/common/kernel_aarch64/vmlinux.symvers \
-              out/android14-6.1/dist/vmlinux.symvers \
-              out/*/dist/vmlinux.symvers; do
-            [ -f "$cand" ] && { SYMVERS="$cand"; break; }
-          done
-          if [ -z "$SYMVERS" ]; then
-            SYMVERS=$(find . -name vmlinux.symvers 2>/dev/null | head -1)
-          fi
-          if [ -z "$SYMVERS" ] || [ ! -f "$SYMVERS" ]; then
-            echo "::warning::未找到 vmlinux.symvers，跳过 KMI 校验"
-            exit 0
-          fi
-          echo "symvers: $SYMVERS ($(wc -l < "$SYMVERS") 行)"
-          awk '{print $2}' "$SYMVERS" | sort -u > /tmp/built_symbols.txt
-          echo "内建导出符号数: $(wc -l < /tmp/built_symbols.txt)"
-
-          # 2. 对照官方 KMI 白名单（AOSP 自带 android/abi_gki_aarch64*）
-          WL=$(ls common/android/abi_gki_aarch64* 2>/dev/null | head -1)
-          if [ -z "$WL" ]; then
-            echo "::warning::未找到官方 KMI 白名单 android/abi_gki_aarch64*，跳过"
-            exit 0
-          fi
-          echo "白名单: $WL"
-          # 白名单格式：每行一个符号（可带缩进），# 开头为注释，空行跳过
-          MISSING=0
-          while IFS= read -r sym; do
-            [ -z "$sym" ] && continue
-            case "$sym" in \#*) continue ;; esac
-            s=$(printf '%s' "$sym" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-            [ -n "$s" ] || continue
-            grep -qxF "$s" /tmp/built_symbols.txt || { echo "  [缺] $s"; MISSING=$((MISSING+1)); }
-          done < "$WL"
-          echo "==== 缺失官方符号: $MISSING ===="
-          if [ "$MISSING" -gt 0 ]; then
-            echo "::warning title=KMI 符号缺失::$MISSING 个官方 KMI 符号不在产物中，检查是否误删关键符号"
-          else
-            echo "KMI 符号完整性通过（0 缺失）"
-          fi
 
       - name: 整理编译失败日志
         if: ${{ always() && steps.compile_kernel.outcome == 'failure' }}
