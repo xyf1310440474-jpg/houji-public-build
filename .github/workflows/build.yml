@@ -1819,6 +1819,26 @@ jobs:
           echo "# CONFIG_IKCONFIG_PROC is not set" >> "$DEFCONFIG"
           echo "[+] /proc/config.gz 已移除（IKCONFIG_PROC 关闭）"
 
+          # ===== 崩溃日志落盘：MTD/mtdoops =====
+          # 官方 bootconfig 已配好 block2mtd=/dev/block/by-name/oops + mtdoops.dump_oops=1，
+          # 但 GKI 默认 CONFIG_MTD 未开 → 参数无处生效 → panic 日志只留 RAM，重启即失。
+          # 开 MTD 后崩溃现场写入 oops 分区（跨重启保留），是抓卡屏栈的唯一途径。
+          for opt in \
+              "CONFIG_MTD=y" \
+              "CONFIG_MTD_BLOCK2MTD=y" \
+              "CONFIG_MTD_OOPS=y" \
+              "CONFIG_PANIC_TIMEOUT=0"; do
+            key="${opt%%=*}"
+            sed -i "/^${key}=/d; /^# ${key} /d" "$DEFCONFIG"
+            echo "$opt" >> "$DEFCONFIG"
+          done
+          # CONFIG_MTD_PSTORE 依赖 PSTORE 已开；仅在 Kconfig 声明存在时追加
+          if grep -rqs 'config MTD_PSTORE' "$KERNEL_ROOT/common/drivers/mtd/Kconfig" 2>/dev/null; then
+            sed -i '/^CONFIG_MTD_PSTORE=/d; /^# CONFIG_MTD_PSTORE /d' "$DEFCONFIG"
+            echo "CONFIG_MTD_PSTORE=y" >> "$DEFCONFIG"
+          fi
+          echo "[+] MTD/mtdoops 已开启（崩溃日志落盘 oops 分区，panic 不自动重启）"
+
           # 内置 NTFS3（同样先删旧行再写 =y；若原为 =m 则同步从 modules.bzl 移除条目）
           if [ -f common/fs/ntfs3/Kconfig ]; then
             sed -i '/^CONFIG_NTFS3_FS=/d; /^# CONFIG_NTFS3_FS /d' "$DEFCONFIG"
