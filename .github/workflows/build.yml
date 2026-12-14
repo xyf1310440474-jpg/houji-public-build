@@ -1487,6 +1487,16 @@ jobs:
           else
             echo "::warning::module/main.c 不存在，跳过短路弃载"
           fi
+          # ===== memcomp 自写磁盘日志（mtdoops 实测抓不到 panic，唯一可靠通道）=====
+          # 在 init/select_worker/memcomp_start 关键点写 /data/memcomp-boot.log，
+          # 卡屏时能看出执行到哪一步；重启后文件仍在（/data 持久）。
+          MC_SRC="$KERNEL_ROOT/common/mm/memcomp.c"
+          if [ -f "$MC_SRC" ]; then
+            python3 "$GITHUB_WORKSPACE/scripts/memcomp_fixes/inject_memcomp_diag.py" "$MC_SRC" \
+              || echo "::warning::memcomp 诊断插桩失败（不影响构建）"
+          else
+            echo "::warning::mm/memcomp.c 不存在，跳过诊断插桩"
+          fi
 
           # ===== memcomp 卡屏诊断：softlockup 死锁直接 panic（写 mtdoops 日志）=====
           # 小米 boot.img header cmdline 为空、cmdline 走 bootloader/bootconfig，
