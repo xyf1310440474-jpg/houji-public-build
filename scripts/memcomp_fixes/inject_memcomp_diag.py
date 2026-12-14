@@ -98,12 +98,16 @@ def main():
             src = src.replace(anchor_inc, '#include <linux/fs.h>\n' + anchor_inc, 1)
             print("  [OK] 已补 <linux/fs.h>")
 
-    # 1. 插入函数定义：放在 memcomp_init 之前
-    anchor = 'static int __init memcomp_init(void)'
-    if src.count(anchor) != 1:
-        print("[FAIL] 找不到唯一的 memcomp_init 定义（找到 %d 处）" % src.count(anchor))
+    # 1. 插入函数定义：必须在所有调用点之前（C 要求先声明后使用）。
+    #    放到最后一个 #include 之后 —— 否则 memcomp_start(5512) 会先于定义(5799)调用而报错。
+    import re as _re
+    incs = list(_re.finditer(r'^#include\s*<[^>]+>\s*$', src, _re.M))
+    if not incs:
+        print("[FAIL] 找不到 include 块")
         return 1
-    src = src.replace(anchor, DIAG_FUNC + anchor, 1)
+    last_inc_end = incs[-1].end()
+    src = src[:last_inc_end] + "\n" + DIAG_FUNC + src[last_inc_end:]
+    print("  [OK] 诊断函数已插入到 include 块之后")
 
     # 逐个插入调用点
     ok = 0
