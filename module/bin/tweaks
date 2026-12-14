@@ -58,6 +58,8 @@ houji-bore tweaks ${MODULE_VER:-?}
   tweaks thermal status      只看温控
   tweaks thermal limit <C>   设置温度阈值
   tweaks perf status         只看性能调优（UFS I/O / 内存 / TCP）
+  tweaks zram status         查看 zram 当前/支持算法
+  tweaks zram set <算法>     default|lz4kd|zstd|lz4|lzo-rle（改配置并立即切换）
   tweaks freq status           查看 CPU 内联调频状态
   tweaks freq profile <档位>   切换档位 default|powersave|balance|performance|fast
                                default=系统默认(不干预)，等同原来的关
@@ -85,34 +87,39 @@ need_root() { [ "$(id -u 2>/dev/null)" = 0 ] || { echo "需要 root"; exit 1; };
 cmd_apply() {
     echo "== 应用配置 =="
     if [ "$(cfg ENABLE_SUSFS 1)" = 1 ]; then
-        echo "[1/7] SUSFS"; apply_susfs || echo "  ! SUSFS 失败，见 tweaks log susfs"
+        echo "[1/8] SUSFS"; apply_susfs || echo "  ! SUSFS 失败，见 tweaks log susfs"
     else
-        echo "[1/7] SUSFS 已关闭"
+        echo "[1/8] SUSFS 已关闭"
     fi
     if [ "$(cfg BORE_PROFILE default)" != default ]; then
-        echo "[2/7] BORE $(cfg BORE_PROFILE default)"; apply_bore "$(cfg BORE_PROFILE default)" || echo "  ! BORE 失败"
+        echo "[2/8] BORE $(cfg BORE_PROFILE default)"; apply_bore "$(cfg BORE_PROFILE default)" || echo "  ! BORE 失败"
     else
-        echo "[2/7] BORE 系统默认（不覆盖内核调度）"
+        echo "[2/8] BORE 系统默认（不覆盖内核调度）"
     fi
     if [ "$(cfg ENABLE_GPU 0)" = 1 ]; then
-        echo "[3/7] GPU 守护"; daemon_start gpu sh "$MODDIR/bin/tweaks" __daemon gpu || echo "  ! GPU 守护启动失败"
+        echo "[3/8] GPU 守护"; daemon_start gpu sh "$MODDIR/bin/tweaks" __daemon gpu || echo "  ! GPU 守护启动失败"
     else
-        echo "[3/7] GPU 已关闭"; daemon_stop gpu; gpu_restore
+        echo "[3/8] GPU 已关闭"; daemon_stop gpu; gpu_restore
     fi
     if [ "$(cfg ENABLE_THERMAL 1)" = 1 ]; then
-        echo "[4/7] 温控守护"; daemon_start thermal sh "$MODDIR/bin/tweaks" __daemon thermal || echo "  ! 温控守护启动失败"
+        echo "[4/8] 温控守护"; daemon_start thermal sh "$MODDIR/bin/tweaks" __daemon thermal || echo "  ! 温控守护启动失败"
     else
-        echo "[4/7] 温控已关闭"; daemon_stop thermal; rm -f "$STATE/thermal_ceiling"
+        echo "[4/8] 温控已关闭"; daemon_stop thermal; rm -f "$STATE/thermal_ceiling"
     fi
     if [ "$(cfg ENABLE_PERF 0)" = 1 ]; then
-        echo "[5/7] 性能调优"; apply_perf || echo "  ! 没有可写的调优节点"
+        echo "[5/8] 性能调优"; apply_perf || echo "  ! 没有可写的调优节点"
     else
-        echo "[5/7] 性能调优已关闭"
+        echo "[5/8] 性能调优已关闭"
+    fi
+    if [ "$(cfg ZRAM_ALGO default)" != default ]; then
+        echo "[6/8] ZRAM 算法 $(cfg ZRAM_ALGO default)"; zram_switch "$(cfg ZRAM_ALGO default)" || echo "  ! ZRAM 切换失败，保持当前值"
+    else
+        echo "[6/8] ZRAM 默认（不接管，当前 $(zram_current 2>/dev/null || echo 内核默认)）"
     fi
     if [ "$(cfg MEMCOMP_COMPRESSOR default)" != default ]; then
-        echo "[6/7] memcomp 压缩器 $(cfg MEMCOMP_COMPRESSOR default)"; memcomp_switch "$(cfg MEMCOMP_COMPRESSOR default)" || echo "  ! memcomp 切换失败，见 log"
+        echo "[7/8] memcomp 压缩器 $(cfg MEMCOMP_COMPRESSOR default)"; memcomp_switch "$(cfg MEMCOMP_COMPRESSOR default)" || echo "  ! memcomp 切换失败，见 log"
     else
-        echo "[6/7] memcomp 未接管（当前 $(memcomp_current 2>/dev/null || echo 内核默认)）"
+        echo "[7/8] memcomp 未接管（当前 $(memcomp_current 2>/dev/null || echo 内核默认)）"
     fi
     if [ "$(cfg FREQ_PROFILE default)" != default ]; then
         echo "[8/8] CPU 内联调频 $(cfg FREQ_PROFILE default) 档守护"; daemon_start freq sh "$MODDIR/bin/tweaks" __daemon freq || echo "  ! freq 守护启动失败"
@@ -371,7 +378,7 @@ cmd_fast() {
     _jn "${C_ENABLE_THERMAL:-1}"; _j_thermal=$JV
     _jn "${C_ENABLE_INFO:-1}";  _j_info=$JV
     _jn "${C_ENABLE_PERF:-0}";  _j_perf=$JV
-    case "${C_MEMCOMP_COMPRESSOR:-default}" in default|'') _j_zram=0 ;; *) _j_zram=1 ;; esac
+    case "${C_ZRAM_ALGO:-default}" in default|'') _j_zram=0 ;; *) _j_zram=1 ;; esac
     case "${C_FREQ_PROFILE:-default}" in default|'') _j_freq=0 ;; *) _j_freq=1 ;; esac
     _jq "${C_FREQ_PROFILE:-default}"; _j_freqprof=$JV
     _jn "${C_FREQ_CPUSET:-1}"; _j_freqcs=$JV
@@ -383,7 +390,7 @@ cmd_fast() {
     _nd=0; daemon_alive freq && _nd=1
     _nmax7=""; [ -r /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq ] && read -r _nmax7 < /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq
     _jn "$_nmax7"; _j_nmax7=$JV
-    _jq "${C_MEMCOMP_COMPRESSOR:-default}"; _mc_algo_cfg=$JV
+    _jq "${C_ZRAM_ALGO:-default}"; _z_algo_cfg=$JV
     _jq "${C_BORE_PROFILE:-default}"; _j_bprof=$JV
     _jq "${C_GPU_GAME_FLOOR_MHZ:-0}"; _j_gfloor=$JV
     _jq "${C_GPU_GAME_PKGS:-}"; _j_gpkgs=$JV
@@ -404,7 +411,7 @@ cmd_fast() {
 
     printf '{"module":{"ver":%s},' "$_j_ver"
     printf '"cfg":{"susfs":%s,"bore":%s,"gpu":%s,"thermal":%s,"info":%s,"perf":%s,"zram":%s,"zram_algo":%s,"freq":%s,' \
-        "$_j_susfs" "$_j_bore" "$_j_gpu" "$_j_thermal" "$_j_info" "$_j_perf" "$_j_zram" "$_mc_algo_cfg" "$_j_freq"
+        "$_j_susfs" "$_j_bore" "$_j_gpu" "$_j_thermal" "$_j_info" "$_j_perf" "$_j_zram" "$_z_algo_cfg" "$_j_freq"
     printf '"bore_profile":%s,"gpu_floor_mhz":%s,"gpu_pkgs":%s,' \
         "$_j_bprof" "$_j_gfloor" "$_j_gpkgs"
     printf '"thermal_limit":%s,"thermal_release":%s,"thermal_poll":%s,' \
@@ -545,7 +552,7 @@ EOF
     _jn "${C_ENABLE_THERMAL:-1}"; _j_thermal=$JV
     _jn "${C_ENABLE_INFO:-1}";  _j_info=$JV
     _jn "${C_ENABLE_PERF:-0}";  _j_perf=$JV
-    case "${C_MEMCOMP_COMPRESSOR:-default}" in default|'') _j_zram=0 ;; *) _j_zram=1 ;; esac
+    case "${C_ZRAM_ALGO:-default}" in default|'') _j_zram=0 ;; *) _j_zram=1 ;; esac
     case "${C_FREQ_PROFILE:-default}" in default|'') _j_freq=0 ;; *) _j_freq=1 ;; esac
     _jq "${C_FREQ_PROFILE:-default}"; _j_freqprof=$JV
     _jn "${C_FREQ_CPUSET:-1}"; _j_freqcs=$JV
@@ -557,7 +564,7 @@ EOF
     _nd=0; daemon_alive freq && _nd=1
     _nmax7=""; [ -r /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq ] && read -r _nmax7 < /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq
     _jn "$_nmax7"; _j_nmax7=$JV
-    _jq "${C_MEMCOMP_COMPRESSOR:-default}"; _mc_algo_cfg=$JV
+    _jq "${C_ZRAM_ALGO:-default}"; _z_algo_cfg=$JV
     _jq "${C_SUSFS_RELEASE:-}"; _j_srel=$JV
     _jq "${C_SUSFS_VERSION:-}"; _j_sver=$JV
     _jq "${C_BORE_PROFILE:-default}"; _j_bprof=$JV
@@ -597,7 +604,7 @@ EOF
     printf '"device":{"model":%s,"code":%s,"android":%s,"platform":%s,"kernel":%s},' \
         "$_j_dn" "$_j_dc" "$_j_drel" "$_j_dplat" "$_j_kern"
     printf '"cfg":{"susfs":%s,"bore":%s,"gpu":%s,"thermal":%s,"info":%s,"perf":%s,"zram":%s,"zram_algo":%s,"freq":%s,' \
-        "$_j_susfs" "$_j_bore" "$_j_gpu" "$_j_thermal" "$_j_info" "$_j_perf" "$_j_zram" "$_mc_algo_cfg" "$_j_freq"
+        "$_j_susfs" "$_j_bore" "$_j_gpu" "$_j_thermal" "$_j_info" "$_j_perf" "$_j_zram" "$_z_algo_cfg" "$_j_freq"
     printf '"susfs_release":%s,"susfs_version":%s,"bore_profile":%s,' \
         "$_j_srel" "$_j_sver" "$_j_bprof"
     printf '"gpu_floor_mhz":%s,"gpu_pkgs":%s,"gpu_poll":%s,"gpu_delay":%s,"gpu_idle_poll":%s,' \
@@ -716,8 +723,25 @@ case "${1:-}" in
         esac
         ;;
     zram)
-        # 只读状态入口（算法切换已移除：OS4 动 zram comp_algorithm 会无限重启）
-        zram_status
+        need_root
+        case "${2:-status}" in
+            set)
+                _za=${3:-}
+                case "$_za" in
+                    default) conf_set ZRAM_ALGO default; echo "zram -> 默认（不接管，保持当前算法）" ;;
+                    lz4kd|zstd|lz4|lzo-rle)
+                        if zram_switch "$_za"; then
+                            conf_set ZRAM_ALGO "$_za"
+                            echo "zram -> $_za"
+                        else
+                            echo "zram 切换失败（内核不支持或 swapoff/swapon 失败），配置未改"
+                        fi
+                        ;;
+                    *) echo "用法: tweaks zram set default|lz4kd|zstd|lz4|lzo-rle"; exit 1 ;;
+                esac
+                ;;
+            status|*) zram_status ;;
+        esac
         ;;
     f2fs-gc)
         need_root

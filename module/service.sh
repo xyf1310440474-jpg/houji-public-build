@@ -34,6 +34,18 @@ else
     logmain "thermal feature disabled"
 fi
 
+# ZRAM 算法：开机完成后才切，避免影响早期启动；default 不接管
+if [ "$(cfg ZRAM_ALGO default)" != default ]; then
+    . "$MODDIR/lib/zram.sh"
+    if zram_switch "$(cfg ZRAM_ALGO default)"; then
+        logmain "zram 算法已切到 $(cfg ZRAM_ALGO default)"
+    else
+        logmain "zram 算法切换失败，保持当前值"
+    fi
+else
+    logmain "zram 算法默认（不接管）"
+fi
+
 # 性能调优是一次性写节点，不需要守护进程，service 阶段跑一遍就够
 if [ "$(cfg ENABLE_PERF 0)" = 1 ]; then
     . "$MODDIR/lib/perf.sh"

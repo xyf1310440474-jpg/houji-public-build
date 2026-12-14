@@ -2,6 +2,16 @@
 
 本文件记录 houji-bore-kernel 的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased] — 2026-12-14（模块 v1.12.0：R4 + ZRAM LZ4KD 设置）
+
+### Added（新增）
+- 附加模块新增 ZRAM 算法设置：支持原厂默认、lz4kd、zstd、lz4、lzo-rle；开机完成后按配置切换，带回读校验与失败回退。
+- WebUI 系统调优页新增 ZRAM 算法下拉框，切换前提示会临时关闭 zram。
+
+### Changed（变更）
+- 内核构建链保留 LZ4 官方 CRC 还原，修复 LZ4KD 补丁栈导致 HyperOS 厂商模块拒载卡第一屏的问题。
+- 模块 v1.11.0 → v1.12.0（versionCode 11200）。
+
 ## [Unreleased] — 2026-12-03（模块 v1.11.0：清理 memcomp UI + f2fs GC + SUSFS 对齐）
 
 ### Added（新增）
