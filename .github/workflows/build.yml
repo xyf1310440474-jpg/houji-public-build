@@ -1834,6 +1834,13 @@ jobs:
           CONFIG_TMPFS_POSIX_ACL=y
           EOF
 
+          # 隐藏 /proc/config.gz：查找设备 App 会读它发现 BORE/LZ4KD/SUSFS 改动，
+          # 判定「设备不安全」并反复弹警告。关掉 IKCONFIG 即可让它读不到。
+          sed -i '/^CONFIG_IKCONFIG=/d; /^# CONFIG_IKCONFIG /d' "$DEFCONFIG"
+          echo "# CONFIG_IKCONFIG is not set" >> "$DEFCONFIG"
+          echo "# CONFIG_IKCONFIG_PROC is not set" >> "$DEFCONFIG"
+          echo "[+] IKCONFIG 脱敏（移除 /proc/config.gz，避免查找设备误报）"
+
 
           # 6.18 的厂商内核把 RFKILL / BT 核心直接编进 Image，system_dlkm 不再提供
           # rfkill.ko / bluetooth.ko；本仓库只刷 Image，若沿用 AOSP gki_defconfig 的
