@@ -58,8 +58,7 @@ houji-bore tweaks ${MODULE_VER:-?}
   tweaks thermal status      只看温控
   tweaks thermal limit <C>   设置温度阈值
   tweaks perf status         只看性能调优（UFS I/O / 内存 / TCP）
-  tweaks zram status         查看 zram 当前/支持算法
-  tweaks zram set <算法>     default|lz4kd|zstd|lz4|lzo-rle（改配置并立即切换）
+  tweaks zram status         查看 zram 当前/支持算法（只读，内核编译期决定）
   tweaks freq status           查看 CPU 内联调频状态
   tweaks freq profile <档位>   切换档位 default|powersave|balance|performance|fast
                                default=系统默认(不干预)，等同原来的关
@@ -111,11 +110,7 @@ cmd_apply() {
     else
         echo "[5/8] 性能调优已关闭"
     fi
-    if [ "$(cfg ZRAM_ALGO default)" != default ]; then
-        echo "[6/8] ZRAM 算法 $(cfg ZRAM_ALGO default)"; zram_switch "$(cfg ZRAM_ALGO default)" || echo "  ! ZRAM 切换失败，保持当前值"
-    else
-        echo "[6/8] ZRAM 默认（不接管，当前 $(zram_current 2>/dev/null || echo 内核默认)）"
-    fi
+    echo "[6/8] ZRAM 算法（内核编译期决定，只读）：$(zram_current 2>/dev/null || echo 未知)"
     if [ "$(cfg MEMCOMP_COMPRESSOR default)" != default ]; then
         echo "[7/8] memcomp 压缩器 $(cfg MEMCOMP_COMPRESSOR default)"; memcomp_switch "$(cfg MEMCOMP_COMPRESSOR default)" || echo "  ! memcomp 切换失败，见 log"
     else
@@ -378,7 +373,7 @@ cmd_fast() {
     _jn "${C_ENABLE_THERMAL:-1}"; _j_thermal=$JV
     _jn "${C_ENABLE_INFO:-1}";  _j_info=$JV
     _jn "${C_ENABLE_PERF:-0}";  _j_perf=$JV
-    case "${C_ZRAM_ALGO:-default}" in default|'') _j_zram=0 ;; *) _j_zram=1 ;; esac
+    _j_zram=0
     case "${C_FREQ_PROFILE:-default}" in default|'') _j_freq=0 ;; *) _j_freq=1 ;; esac
     _jq "${C_FREQ_PROFILE:-default}"; _j_freqprof=$JV
     _jn "${C_FREQ_CPUSET:-1}"; _j_freqcs=$JV
@@ -390,7 +385,7 @@ cmd_fast() {
     _nd=0; daemon_alive freq && _nd=1
     _nmax7=""; [ -r /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq ] && read -r _nmax7 < /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq
     _jn "$_nmax7"; _j_nmax7=$JV
-    _jq "${C_ZRAM_ALGO:-default}"; _z_algo_cfg=$JV
+    _jq "default"; _z_algo_cfg=$JV
     _jq "${C_BORE_PROFILE:-default}"; _j_bprof=$JV
     _jq "${C_GPU_GAME_FLOOR_MHZ:-0}"; _j_gfloor=$JV
     _jq "${C_GPU_GAME_PKGS:-}"; _j_gpkgs=$JV
@@ -552,7 +547,7 @@ EOF
     _jn "${C_ENABLE_THERMAL:-1}"; _j_thermal=$JV
     _jn "${C_ENABLE_INFO:-1}";  _j_info=$JV
     _jn "${C_ENABLE_PERF:-0}";  _j_perf=$JV
-    case "${C_ZRAM_ALGO:-default}" in default|'') _j_zram=0 ;; *) _j_zram=1 ;; esac
+    _j_zram=0
     case "${C_FREQ_PROFILE:-default}" in default|'') _j_freq=0 ;; *) _j_freq=1 ;; esac
     _jq "${C_FREQ_PROFILE:-default}"; _j_freqprof=$JV
     _jn "${C_FREQ_CPUSET:-1}"; _j_freqcs=$JV
@@ -564,7 +559,7 @@ EOF
     _nd=0; daemon_alive freq && _nd=1
     _nmax7=""; [ -r /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq ] && read -r _nmax7 < /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq
     _jn "$_nmax7"; _j_nmax7=$JV
-    _jq "${C_ZRAM_ALGO:-default}"; _z_algo_cfg=$JV
+    _jq "default"; _z_algo_cfg=$JV
     _jq "${C_SUSFS_RELEASE:-}"; _j_srel=$JV
     _jq "${C_SUSFS_VERSION:-}"; _j_sver=$JV
     _jq "${C_BORE_PROFILE:-default}"; _j_bprof=$JV
@@ -723,25 +718,8 @@ case "${1:-}" in
         esac
         ;;
     zram)
-        need_root
-        case "${2:-status}" in
-            set)
-                _za=${3:-}
-                case "$_za" in
-                    default) conf_set ZRAM_ALGO default; echo "zram -> 默认（不接管，保持当前算法）" ;;
-                    lz4kd|zstd|lz4|lzo-rle)
-                        if zram_switch "$_za"; then
-                            conf_set ZRAM_ALGO "$_za"
-                            echo "zram -> $_za"
-                        else
-                            echo "zram 切换失败（内核不支持或 swapoff/swapon 失败），配置未改"
-                        fi
-                        ;;
-                    *) echo "用法: tweaks zram set default|lz4kd|zstd|lz4|lzo-rle"; exit 1 ;;
-                esac
-                ;;
-            status|*) zram_status ;;
-        esac
+        # 只读状态入口：算法由内核编译期决定（CONFIG_ZRAM_DEF_COMP），运行时节点不可写
+        zram_status
         ;;
     f2fs-gc)
         need_root

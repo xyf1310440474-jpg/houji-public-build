@@ -337,14 +337,8 @@ pre{
   </div>
   <div class="row" style="margin-top:10px;flex-wrap:wrap">
     <label class="dim small" style="min-width:96px">ZRAM 算法</label>
-    <select id="zram-algo">
-      <option value="default">原厂默认 · 不接管</option>
-      <option value="lz4kd">LZ4KD · 需内核支持</option>
-      <option value="zstd">zstd · 需内核支持</option>
-      <option value="lz4">lz4 · 需内核支持</option>
-      <option value="lzo-rle">lzo-rle · 原厂算法</option>
-    </select>
-    <span class="dim small" id="zram-hint">当前：-- · 切换会临时关闭 zram</span>
+    <span class="dim small" id="zram-algo-cur" style="font-size:15px">--</span>
+    <span class="dim small" id="zram-hint">由内核编译期决定，运行时不可切换</span>
   </div>
   <div class="grid3" id="perf-metrics"></div>
   <p class="hint" id="perf-hint">—</p>
@@ -1004,15 +998,9 @@ function render(d) {
   ]);
 
   /* 系统调优 */
-  var zramSel = $('#zram-algo');
-  if (zramSel && document.activeElement !== zramSel && zramSel.dataset.pending !== '1') {
-    zramSel.value = (d.cfg && d.cfg.zram_algo) || 'default';
-  }
-  var zramHint = $('#zram-hint');
-  if (zramHint) {
-    var zaCfg = (d.cfg && d.cfg.zram_algo) || 'default';
-    var zaCur = (d.zram && d.zram.algo) ? d.zram.algo : '--';
-    zramHint.textContent = '当前 ' + zaCur + ' · 配置 ' + zaCfg + '（切换会临时关闭 zram）';
+  var zaCurEl = $('#zram-algo-cur');
+  if (zaCurEl) {
+    zaCurEl.textContent = (d.zram && d.zram.algo) ? d.zram.algo : '--';
   }
   renderPerf(d);
 }
@@ -1324,32 +1312,6 @@ function bindSwitch() {
       refresh(true, true);
     });
   });
-  var zaSel = $('#zram-algo');
-  if (zaSel && zaSel.dataset.bound !== '1') {
-    zaSel.dataset.bound = '1';
-    zaSel.addEventListener('change', function () {
-      if (T.busy) return;
-      var v = zaSel.value;
-      var msg = (v === 'default')
-        ? '不再接管 ZRAM 算法，保持当前值？'
-        : '切换到 ' + v + ' 会先 swapoff，再改算法并恢复 swapon；失败会自动回退。继续？';
-      ask('ZRAM 算法', msg).then(function (ok) {
-        if (!ok) { refresh(true, true); return; }
-        zaSel.dataset.pending = '1';
-        zaSel.disabled = true;
-        T.busy = true;
-        return tk('zram set ' + q(v)).then(function (r) {
-          var out = ((r && r.stdout) || '').trim();
-          toast(lastLine(out) || (r && r.errno === 0 ? '已切换' : '切换失败'));
-          return refresh(true, true);
-        }).then(function () {
-          zaSel.dataset.pending = '';
-          zaSel.disabled = false;
-          T.busy = false;
-        });
-      });
-    });
-  }
   document.querySelectorAll('input[data-feature]').forEach(function (inp) {
     inp.addEventListener('change', function () {
       var f = inp.dataset.feature;

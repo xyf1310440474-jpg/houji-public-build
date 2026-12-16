@@ -1,20 +1,18 @@
 #!/system/bin/sh
-# ZRAM 算法切换 + memcomp 内存压缩支持
+# ZRAM 只读状态 + memcomp 内存压缩支持
 #
-# ZRAM：
-#   ZRAM_ALGO=default 时不接管；设置具体算法（lz4kd/zstd/lz4/lzo-rle）时，
-#   在开机完成后执行 swapoff -> 写 comp_algorithm -> swapon，并回读校验。
-#   lz4kd 需要内核已编入 LZ4KD 补丁栈，并还原官方 LZ4 符号 CRC（本构建链已具备）。
+# ZRAM 算法由内核编译期决定（CONFIG_ZRAM_DEF_COMP），运行时 comp_algorithm
+# 节点实测不可写（swapoff 后写仍被内核拒绝），因此这里只做只读展示。
+# LZ4KD 在 houji 内核里是默认算法，开机即为 [lz4kd]。
 #
-# memcomp：
-#   内核 CONFIG_MEMCOMP 通过 /sys/kernel/mm/memcomp/ 暴露 compressor/stat。
-#   与 ZRAM 分开处理，memcomp 不可用时所有函数优雅降级。
+# memcomp：内核 CONFIG_MEMCOMP 通过 /sys/kernel/mm/memcomp/ 暴露 compressor/stat。
+# 与 ZRAM 分开处理，memcomp 不可用时所有函数优雅降级。
 
 ZRAM_DEV=/dev/block/zram0
 ZRAM_NODE=/sys/block/zram0
 MC_ROOT=/sys/kernel/mm/memcomp
 
-# ---------- ZRAM ----------
+# ---------- ZRAM（只读） ----------
 
 zram_supported() {
     [ -r "$ZRAM_NODE/comp_algorithm" ] || return 1
@@ -31,98 +29,12 @@ zram_current() {
     printf '%s' "$_zcur"
 }
 
-zram_is_on() {
-    while IFS= read -r _zl; do
-        case "$_zl" in
-            "$ZRAM_DEV"*) return 0 ;;
-        esac
-    done < /proc/swaps 2>/dev/null
-    return 1
-}
-
-# 读出 zram0 当前 swap 优先级，切换后按原优先级恢复
-zram_priority() {
-    while IFS= read -r _zl; do
-        case "$_zl" in
-            "$ZRAM_DEV"*)
-                set -- $_zl
-                printf '%s' "${4:--2}"
-                return 0
-                ;;
-        esac
-    done < /proc/swaps 2>/dev/null
-    printf '%s' -2
-}
-
-_swap_restore() {
-    _prio=${1:--2}
-    case "$_prio" in
-        ''|*[!0-9-]*) _prio=-2 ;;
-    esac
-    swapon -p "$_prio" "$ZRAM_DEV" 2>/dev/null && return 0
-    # 老 toybox 不支持 -p 时退化为默认优先级，至少保证 zram 恢复
-    swapon "$ZRAM_DEV" 2>/dev/null
-}
-
-# 切换 zram 算法。default 由调用方处理，不进入这里。
-zram_switch() {
-    _ztarget=$1
-    [ -n "$_ztarget" ] || { log perf "zram: 目标算法为空"; return 1; }
-
-    case "$_ztarget" in
-        lz4kd|zstd|lz4|lzo-rle) ;;
-        *) log perf "zram: 不支持的算法 $_ztarget"; return 2 ;;
-    esac
-
-    _zsup=$(zram_supported 2>/dev/null) || {
-        log perf "zram: 找不到 $ZRAM_NODE/comp_algorithm"
-        return 2
-    }
-    case " $_zsup " in
-        *" $_ztarget "*) ;;
-        *) log perf "zram: 内核不支持 $_ztarget（支持列表：$_zsup）"; return 2 ;;
-    esac
-
-    _zbefore=$(zram_current 2>/dev/null) || _zbefore=""
-    [ "$_zbefore" = "$_ztarget" ] && { log perf "zram: 已是 $_ztarget"; return 0; }
-
-    _zwas_on=0
-    zram_is_on && _zwas_on=1
-    _zprio=$(zram_priority 2>/dev/null)
-
-    if [ "$_zwas_on" = 1 ]; then
-        swapoff "$ZRAM_DEV" 2>/dev/null || {
-            log perf "zram: swapoff 失败，未改算法"
-            return 1
-        }
-    fi
-
-    if ! printf '%s' "$_ztarget" > "$ZRAM_NODE/comp_algorithm" 2>/dev/null; then
-        log perf "zram: 写入 $_ztarget 被拒"
-        [ "$_zwas_on" = 1 ] && _swap_restore "$_zprio"
-        return 1
-    fi
-
-    _zafter=$(zram_current 2>/dev/null) || _zafter=""
-    if [ "$_zafter" != "$_ztarget" ]; then
-        log perf "zram: 回读不符（$_zafter），切换未生效"
-        [ "$_zwas_on" = 1 ] && _swap_restore "$_zprio"
-        return 1
-    fi
-
-    if [ "$_zwas_on" = 1 ]; then
-        _swap_restore "$_zprio" || log perf "zram: 算法已改，但 swapon 恢复失败"
-    fi
-    log perf "zram: $_zbefore -> $_zafter"
-    return 0
-}
-
 zram_status() {
-    echo "=== zram 状态 ==="
+    echo "=== zram 状态（算法由内核编译期决定，只读） ==="
     echo -n "当前算法 : "; zram_current 2>/dev/null || echo "?"
     echo -n "支持算法 : "; zram_supported 2>/dev/null || echo "?"
     echo -n "disksize : "; cat "$ZRAM_NODE/disksize" 2>/dev/null || echo "?"
-    echo -n "swap     : "; zram_is_on && echo "on" || echo "off"
+    echo -n "swap     : "; grep -q "$ZRAM_DEV" /proc/swaps 2>/dev/null && echo "on" || echo "off"
     if [ -r "$ZRAM_NODE/mm_stat" ]; then
         IFS=' ' read -r _o _c _r < "$ZRAM_NODE/mm_stat" 2>/dev/null
         if is_num "$_o" && is_num "$_c" && [ "$_c" -gt 0 ]; then

@@ -23,7 +23,7 @@
 
 > **清理开关/功能重复**：继 v1.5.1 把 freq 改成「档位即开关」后，BORE 和 ZRAM 也同款处理。
 > - BORE：删 `ENABLE_BORE`，`BORE_PROFILE` 取 `default`（系统默认，不写 sched_burst_*，把调度交还内核）或 `upstream`（上游 v7 默认参数）。旧档位名 balance/gaming/battery 本来就被 apply_bore 忽略，迁移时统一成 upstream。
-> - ZRAM：删 `ENABLE_ZRAM`，`ZRAM_ALGO` 取 `default`（原厂 lzo-rle，不接管）或具体算法。WebUI 算法下拉第一项即「原厂默认」。
+> - ZRAM：算法由内核编译期决定（CONFIG_ZRAM_DEF_COMP），模块仅只读展示当前算法，运行时不可切换。
 > - `lib/gpu.sh` 守护里清掉已删除的 `ENABLE_CPUSET`/cpuset 调用和重复的 `apply_bore`——GPU 守护只管 kgsl 频率，绑核归 freq、调度归 BORE/内核，三者不再互相下发。
 >
 > 这样每个功能只有一套控件：SUSFS/GPU/温控/PERF/INFO 各一个真开关，BORE/ZRAM/freq 各一个档位下拉（档位即开关）。
