@@ -19,6 +19,7 @@ MODDIR=$(cd "$SELF_DIR/.." 2>/dev/null && pwd)
 . "$MODDIR/lib/thermal.sh"
 . "$MODDIR/lib/perf.sh"
 . "$MODDIR/lib/zram.sh"
+. "$MODDIR/lib/zramwb.sh"
 . "$MODDIR/lib/info.sh"
 . "$MODDIR/lib/freq.sh"
 . "$MODDIR/lib/smart.sh"
@@ -38,6 +39,7 @@ if [ "${1:-}" = __daemon ]; then
         info)    load_conf; info_daemon ;;
         freq)      load_conf; freq_daemon ;;
         smart)     load_conf; aether_daemon ;;
+        zramwb)    load_conf; zramwb_daemon ;;
         *)       echo "unknown daemon: ${1:-}" >&2; exit 2 ;;
     esac
     exit 0
@@ -59,6 +61,8 @@ houji-bore tweaks ${MODULE_VER:-?}
   tweaks thermal limit <C>   设置温度阈值
   tweaks perf status         只看性能调优（UFS I/O / 内存 / TCP）
   tweaks zram status         查看 zram 当前/支持算法（只读，内核编译期决定）
+  tweaks zram wb             手动立即回写一次 zram 冷页
+  tweaks zram wbstatus       查看自动回写状态
   tweaks freq status           查看 CPU 内联调频状态
   tweaks freq profile <档位>   切换档位 default|powersave|balance|performance|fast
                                default=系统默认(不干预)，等同原来的关
@@ -270,6 +274,20 @@ cmd_feature() {
         smartbind:1|smartbind:0)
             conf_set SMART_BIND_THREADS "$_v"
             echo "$_f -> $_v（守护下一轮生效）" ;;
+        zramwb:1)
+            [ -e /sys/block/zram0/idle ] || { echo "内核不支持 zram 回写节点"; return 1; }
+            if daemon_start zramwb sh "$MODDIR/bin/tweaks" __daemon zramwb; then
+                conf_set ENABLE_ZRAM_WB 1
+                echo "ZRAM 自动回写守护已启动"
+            else
+                conf_set ENABLE_ZRAM_WB 0
+                echo "ZRAM 回写守护启动失败"
+                return 1
+            fi ;;
+        zramwb:0)
+            daemon_stop zramwb
+            conf_set ENABLE_ZRAM_WB 0
+            echo "ZRAM 自动回写已关闭" ;;
         *) echo "用法: tweaks feature susfs|bore|gpu|thermal|info|perf|memcomp|freq|targetloads|smart|smartbind 0|1"; return 2 ;;
     esac
     logmain "feature $_f -> $_v"
@@ -374,6 +392,7 @@ cmd_fast() {
     _jn "${C_ENABLE_INFO:-1}";  _j_info=$JV
     _jn "${C_ENABLE_PERF:-0}";  _j_perf=$JV
     _j_zram=0
+    case "${C_ENABLE_ZRAM_WB:-1}" in 0|'') _j_zramwb=0 ;; *) _j_zramwb=1 ;; esac
     case "${C_FREQ_PROFILE:-default}" in default|'') _j_freq=0 ;; *) _j_freq=1 ;; esac
     _jq "${C_FREQ_PROFILE:-default}"; _j_freqprof=$JV
     _jn "${C_FREQ_CPUSET:-1}"; _j_freqcs=$JV
@@ -405,8 +424,8 @@ cmd_fast() {
     _jn "$_ceil"; _j_ceil=$JV
 
     printf '{"module":{"ver":%s},' "$_j_ver"
-    printf '"cfg":{"susfs":%s,"bore":%s,"gpu":%s,"thermal":%s,"info":%s,"perf":%s,"zram":%s,"zram_algo":%s,"freq":%s,' \
-        "$_j_susfs" "$_j_bore" "$_j_gpu" "$_j_thermal" "$_j_info" "$_j_perf" "$_j_zram" "$_z_algo_cfg" "$_j_freq"
+    printf '"cfg":{"susfs":%s,"bore":%s,"gpu":%s,"thermal":%s,"info":%s,"perf":%s,"zram":%s,"zram_algo":%s,"zramwb":%s,"freq":%s,' \
+        "$_j_susfs" "$_j_bore" "$_j_gpu" "$_j_thermal" "$_j_info" "$_j_perf" "$_j_zram" "$_z_algo_cfg" "$_j_zramwb" "$_j_freq"
     printf '"bore_profile":%s,"gpu_floor_mhz":%s,"gpu_pkgs":%s,' \
         "$_j_bprof" "$_j_gfloor" "$_j_gpkgs"
     printf '"thermal_limit":%s,"thermal_release":%s,"thermal_poll":%s,' \
@@ -548,6 +567,7 @@ EOF
     _jn "${C_ENABLE_INFO:-1}";  _j_info=$JV
     _jn "${C_ENABLE_PERF:-0}";  _j_perf=$JV
     _j_zram=0
+    case "${C_ENABLE_ZRAM_WB:-1}" in 0|'') _j_zramwb=0 ;; *) _j_zramwb=1 ;; esac
     case "${C_FREQ_PROFILE:-default}" in default|'') _j_freq=0 ;; *) _j_freq=1 ;; esac
     _jq "${C_FREQ_PROFILE:-default}"; _j_freqprof=$JV
     _jn "${C_FREQ_CPUSET:-1}"; _j_freqcs=$JV
@@ -598,8 +618,8 @@ EOF
     printf '{"module":{"id":%s,"ver":%s},' "$_j_id" "$_j_ver"
     printf '"device":{"model":%s,"code":%s,"android":%s,"platform":%s,"kernel":%s},' \
         "$_j_dn" "$_j_dc" "$_j_drel" "$_j_dplat" "$_j_kern"
-    printf '"cfg":{"susfs":%s,"bore":%s,"gpu":%s,"thermal":%s,"info":%s,"perf":%s,"zram":%s,"zram_algo":%s,"freq":%s,' \
-        "$_j_susfs" "$_j_bore" "$_j_gpu" "$_j_thermal" "$_j_info" "$_j_perf" "$_j_zram" "$_z_algo_cfg" "$_j_freq"
+    printf '"cfg":{"susfs":%s,"bore":%s,"gpu":%s,"thermal":%s,"info":%s,"perf":%s,"zram":%s,"zram_algo":%s,"zramwb":%s,"freq":%s,' \
+        "$_j_susfs" "$_j_bore" "$_j_gpu" "$_j_thermal" "$_j_info" "$_j_perf" "$_j_zram" "$_z_algo_cfg" "$_j_zramwb" "$_j_freq"
     printf '"susfs_release":%s,"susfs_version":%s,"bore_profile":%s,' \
         "$_j_srel" "$_j_sver" "$_j_bprof"
     printf '"gpu_floor_mhz":%s,"gpu_pkgs":%s,"gpu_poll":%s,"gpu_delay":%s,"gpu_idle_poll":%s,' \
@@ -718,8 +738,19 @@ case "${1:-}" in
         esac
         ;;
     zram)
-        # 只读状态入口：算法由内核编译期决定（CONFIG_ZRAM_DEF_COMP），运行时节点不可写
-        zram_status
+        case "${2:-status}" in
+            wb)
+                need_root
+                zramwb_run_once
+                ;;
+            wbstatus)
+                zramwb_status
+                ;;
+            *)
+                # 只读状态入口：算法由内核编译期决定（CONFIG_ZRAM_DEF_COMP），运行时节点不可写
+                zram_status
+                ;;
+        esac
         ;;
     f2fs-gc)
         need_root

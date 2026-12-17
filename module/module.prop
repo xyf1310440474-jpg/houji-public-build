@@ -1,6 +1,6 @@
 id=houji_tweaks
 name=内核附加模块
-version=v1.13.0
-versionCode=11300
+version=v1.14.0
+versionCode=11400
 author=xyf1310440474
 description=内核附加模块：调度/频率/GPU/温控/SUSFS 等，面板内查看详细功能。

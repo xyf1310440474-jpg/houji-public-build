@@ -63,6 +63,14 @@ else
     logmain "smart 增强未开（默认关）"
 fi
 
+# ZRAM 自动回写守护（熄屏+低内存+日限额，参考 AOSP 安全策略）
+if [ "$(cfg ENABLE_ZRAM_WB 1)" = 1 ] && [ -e /sys/block/zram0/idle ]; then
+    daemon_start zramwb sh "$MODDIR/bin/tweaks" __daemon zramwb || logmain "zramwb daemon 启动失败"
+else
+    daemon_stop zramwb
+    logmain "zramwb 未启用或内核不支持"
+fi
+
 # 状态快照：出问题直接看 /data/adb/houji-tweaks/status.txt
 # 同时拉一个后台守护每分钟刷新它 —— WebUI 的「状态」卡片优先读这个文件，
 # 不再每轮轮询都 fork 一整个 shell 跑 tweaks status（su 下 1.8 秒）。

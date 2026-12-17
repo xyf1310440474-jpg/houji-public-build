@@ -340,6 +340,11 @@ pre{
     <span class="dim small" id="zram-algo-cur" style="font-size:15px">--</span>
     <span class="dim small" id="zram-hint">由内核编译期决定，运行时不可切换</span>
   </div>
+  <div class="row" style="margin-top:8px;flex-wrap:wrap">
+    <label class="dim small" style="min-width:96px">ZRAM 自动回写</label>
+    <label class="sw"><input type="checkbox" id="sw-zramwb" data-feature="zramwb"><i></i></label>
+    <span class="dim small">熄屏+内存紧张时自动回写冷页，日限额4GiB</span>
+  </div>
   <div class="grid3" id="perf-metrics"></div>
   <p class="hint" id="perf-hint">—</p>
 </section>
@@ -1002,6 +1007,8 @@ function render(d) {
   if (zaCurEl) {
     zaCurEl.textContent = (d.zram && d.zram.algo) ? d.zram.algo : '--';
   }
+  var zramwbSw = $('#sw-zramwb');
+  if (zramwbSw) setSwitch('#sw-zramwb', d.cfg && d.cfg.zramwb === 1);
   renderPerf(d);
 }
 
