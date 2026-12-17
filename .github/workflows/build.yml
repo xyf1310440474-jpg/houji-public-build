@@ -1835,6 +1835,24 @@ jobs:
           echo "::error::Re-Kernel 集成失败"
           exit 1
 
+      - name: 集成内核崩溃日志（通用，构建链固定组件）
+        # 任意内核 bug（panic/oops/hang 转 panic）时机把 printk 全量落盘 persist，
+        # 重启/recovery 后仍可读：cat /mnt/vendor/persist/kernel-event.log
+        # 不依赖 pstore/ramoops（houji 实测长按保不住 RAM）；挂 kmsg_dump，惰性打开 persist。
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          KEL_SRC="$GITHUB_WORKSPACE/scripts/kernel_logs/kernel-event-log.c"
+          KEL_DST="common/drivers/misc/kernel-event-log.c"
+          if [ ! -f "$KEL_SRC" ]; then
+            echo "::warning::kernel-event-log.c 不存在，跳过崩溃日志集成"
+            exit 0
+          fi
+          cp "$KEL_SRC" "$KEL_DST"
+          if ! grep -Fq 'obj-y += kernel-event-log.o' common/drivers/misc/Makefile; then
+            echo 'obj-y += kernel-event-log.o' >> common/drivers/misc/Makefile
+          fi
+          echo "[+] 通用内核崩溃日志已集成（obj-y 内建，写 /mnt/vendor/persist/kernel-event.log）"
+
       - name: 配置内核选项
         working-directory: ${{ env.KERNEL_ROOT }}
         run: |
