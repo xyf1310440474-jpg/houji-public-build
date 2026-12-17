@@ -1422,6 +1422,16 @@ jobs:
             echo "[+] ZRAM 默认算法锁定 lz4kd"
           fi
 
+          # 启用 ZRAM 访问时间追踪（idle 按秒挑选冷页）
+          # 没有它只能 echo all 全量标记，无法按"多久没访问"分级挑选；
+          # 开了之后 echo 3600 > idle 只标 1 小时没碰的页，回写更精准。
+          # 依赖 CONFIG_ZRAM_MEMORY_TRACKING（sysfs idle 节点）；6.1 默认关。
+          if [ "${{ inputs.kernel_version }}" != "5.10" ]; then
+            sed -i '/^CONFIG_ZRAM_MEMORY_TRACKING=/d; /^# CONFIG_ZRAM_MEMORY_TRACKING/d' "$CONFIG_FILE"
+            echo "CONFIG_ZRAM_MEMORY_TRACKING=y" >> "$CONFIG_FILE"
+            echo "[+] ZRAM_MEMORY_TRACKING=y（idle 按秒挑冷页，actime）"
+          fi
+
           if [ "${{ inputs.android_version }}" = "android14" ] || [ "${{ inputs.android_version }}" = "android15" ] || [ "${{ inputs.android_version }}" = "android16" ] || [ "${{ inputs.android_version }}" = "android17" ]; then
             sed -i 's/"drivers\/block\/zram\/zram\.ko",//g; s/"mm\/zsmalloc\.ko",//g' "$KERNEL_ROOT/common/modules.bzl"
           fi
