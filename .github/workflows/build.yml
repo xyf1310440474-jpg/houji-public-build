@@ -1862,12 +1862,14 @@ jobs:
           CONFIG_TMPFS_POSIX_ACL=y
           EOF
 
-          # 隐藏 /proc/config.gz：查找设备 App 会读它发现 BORE/LZ4KD/SUSFS 改动，
-          # 判定「设备不安全」并反复弹警告。关掉 IKCONFIG 即可让它读不到。
-          sed -i '/^CONFIG_IKCONFIG=/d; /^# CONFIG_IKCONFIG /d' "$DEFCONFIG"
-          echo "# CONFIG_IKCONFIG is not set" >> "$DEFCONFIG"
-          echo "# CONFIG_IKCONFIG_PROC is not set" >> "$DEFCONFIG"
-          echo "[+] IKCONFIG 脱敏（移除 /proc/config.gz，避免查找设备误报）"
+          # 恢复 IKCONFIG：/proc/config.gz 必须存在，否则 system_server 的
+          # MemInfoReader.getKernelUsedSizeKb() 读不到配置直接 SIGABRT -> 卡二屏
+          # （tombstone 实证：Kernel configs could not be fetched）。
+          # 查找设备误报改用别的方式处理，不再靠关 config.gz。
+          sed -i '/^# CONFIG_IKCONFIG is not set/d; /^# CONFIG_IKCONFIG_PROC is not set/d' "$DEFCONFIG"
+          grep -q '^CONFIG_IKCONFIG=y' "$DEFCONFIG" || echo "CONFIG_IKCONFIG=y" >> "$DEFCONFIG"
+          grep -q '^CONFIG_IKCONFIG_PROC=y' "$DEFCONFIG" || echo "CONFIG_IKCONFIG_PROC=y" >> "$DEFCONFIG"
+          echo "[+] IKCONFIG 开启（保留 /proc/config.gz，修 system_server 卡二屏）"
 
 
           # 6.18 的厂商内核把 RFKILL / BT 核心直接编进 Image，system_dlkm 不再提供
