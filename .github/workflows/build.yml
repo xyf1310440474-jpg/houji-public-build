@@ -1447,10 +1447,19 @@ jobs:
             fi
           fi
 
-      # ===== memcomp 探路集成（ferstar 6.1 backport，替代 ZRAM）=====
+      # ===== memcomp 探路集成（6.1 backport，替代 ZRAM）=====
       # OS4 上动 zram 压缩算法必重启，memcomp 走页表压缩、与 zram/zswap 互斥，
-      # 是绕开该问题的路线。补丁来自 ferstar/kernel_manifest v20261125
-      # （已在 GT5 Pro / Android 16 / 6.1.118 真机验证），此处尝试打到 6.1.138 GKI。
+      # 是绕开该问题的路线。
+      #
+      # 补丁来源（按贡献者标注，勿再只写 ferstar）：
+      #   - 上游实现：nakixii/memcomp（Linux 6.12.23 RFC，memcomp 原作者）
+      #   - 6.1 回移植：ltcdz5/memcomp 的 port/6.1-sm8650 分支
+      #     （003-memcomp.patch = 其 0002+0003 合并，102 个新增文件 blob SHA 一致；
+      #       0004-6.1-kunit-compat.patch 亦来自该回移植）
+      #     仓库：https://github.com/ltcdz5/memcomp/tree/port/6.1-sm8650
+      #   - 005-runtime-codec：ferstar/kernel_manifest v20261125
+      #     （已在 GT5 Pro / Android 16 / 6.1.118 真机验证）
+      # 本仓库仅做集成与适配（houji / SM8650 / 6.1.157 GKI）。
       - name: 集成 memcomp（替代 ZRAM，探路）
         # use_memcomp 开关控制（默认关）。memcomp 与 zram 互斥，OS4 动 zram 算法会重启，
         # 故 memcomp 是绕开该问题的路线。补丁：003-memcomp(核心) + 005-runtime-codec(热切)。
