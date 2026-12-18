@@ -75,6 +75,12 @@ on:
         required: false
         type: boolean
         default: false
+      memcomp_stage:
+        description: "memcomp 二分层次: 1=最小(核心+defconfig) 2=+短路弃载 3=完整诊断"
+        required: false
+        type: choice
+        options: ["1","2","3"]
+        default: "3"
       use_zram:
         description: "启用 ZRAM 压缩算法"
         required: true
@@ -131,6 +137,10 @@ on:
         required: false
         type: boolean
         default: false
+      memcomp_stage:
+        required: false
+        type: string
+        default: "3"
       use_zram:
         required: true
         type: boolean
@@ -286,6 +296,7 @@ jobs:
       version: ${{ inputs.version || '' }}
       build_time: ${{ inputs.build_time || '' }}
       use_memcomp: ${{ inputs.use_memcomp || false }}
+      memcomp_stage: ${{ inputs.memcomp_stage || '3' }}
       use_zram: ${{ inputs.use_zram }}
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}

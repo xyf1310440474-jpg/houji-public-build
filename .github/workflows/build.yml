@@ -69,6 +69,10 @@ on:
         required: false
         type: boolean
         default: false
+      memcomp_stage:
+        required: false
+        type: string
+        default: "3"
       use_zram:
         required: true
         type: boolean
@@ -1470,6 +1474,8 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}/common
         run: |
           MC="$MEMCOMP_PATCHES"
+          STAGE="${{ inputs.memcomp_stage || '3' }}"
+          echo "==== memcomp 二分层次: stage=$STAGE (1=最小 2=+短路弃载 3=完整诊断) ===="
           echo "==== memcomp 6.1 backport 集成 ===="
           applied=0
           for pf in 003-memcomp.patch; do
@@ -1508,22 +1514,30 @@ jobs:
             sed -i '/"drivers\/block\/zram\/zram.ko",/d; /"mm\/zsmalloc.ko",/d' "$ML"
           done
           echo "已写入 memcomp defconfig 配置并清理 modules.bzl"
-          # ===== 短路弃载 zsmalloc/zram：zsmalloc=y 内建导致 vendor init 加载 zsmalloc.ko duplicate symbol exit 127 =====
-          MC_MOD="$KERNEL_ROOT/common/kernel/module/main.c"
-          if [ -f "$MC_MOD" ]; then
-            python3 "$GITHUB_WORKSPACE/scripts/memcomp_fixes/skip_builtin_modules.py" "$MC_MOD" || { echo "::error::短路弃载注入失败（锚点不匹配）"; exit 1; }
+          # ===== 短路弃载（stage>=2）：zsmalloc=y 内建导致 vendor init 加载 zsmalloc.ko duplicate symbol exit 127 =====
+          if [ "$STAGE" -ge 2 ]; then
+            MC_MOD="$KERNEL_ROOT/common/kernel/module/main.c"
+            if [ -f "$MC_MOD" ]; then
+              python3 "$GITHUB_WORKSPACE/scripts/memcomp_fixes/skip_builtin_modules.py" "$MC_MOD" || { echo "::error::短路弃载注入失败（锚点不匹配）"; exit 1; }
+            else
+              echo "::warning::module/main.c 不存在，跳过短路弃载"
+            fi
           else
-            echo "::warning::module/main.c 不存在，跳过短路弃载"
+            echo "[stage=$STAGE] 跳过短路弃载（最小核心层）"
           fi
           # ===== memcomp 自写磁盘日志（mtdoops 实测抓不到 panic，唯一可靠通道）=====
           # 在 init/select_worker/memcomp_start 关键点写 /data/memcomp-boot.log，
           # 卡屏时能看出执行到哪一步；重启后文件仍在（/data 持久）。
-          MC_SRC="$KERNEL_ROOT/common/mm/memcomp.c"
-          if [ -f "$MC_SRC" ]; then
-            python3 "$GITHUB_WORKSPACE/scripts/memcomp_fixes/inject_memcomp_diag.py" "$MC_SRC" \
-              || echo "::warning::memcomp 诊断插桩失败（不影响构建）"
+          if [ "$STAGE" -ge 3 ]; then
+            MC_SRC="$KERNEL_ROOT/common/mm/memcomp.c"
+            if [ -f "$MC_SRC" ]; then
+              python3 "$GITHUB_WORKSPACE/scripts/memcomp_fixes/inject_memcomp_diag.py" "$MC_SRC" \
+                || echo "::warning::memcomp 诊断插桩失败（不影响构建）"
+            else
+              echo "::warning::mm/memcomp.c 不存在，跳过诊断插桩"
+            fi
           else
-            echo "::warning::mm/memcomp.c 不存在，跳过诊断插桩"
+            echo "[stage=$STAGE] 跳过诊断插桩"
           fi
 
           # ===== memcomp 卡屏诊断：softlockup 死锁直接 panic（写 mtdoops 日志）=====
@@ -1531,8 +1545,11 @@ jobs:
           # AnyKernel3 patch_cmdline 改不到生效位置；且 BOOTPARAM_SOFTLOCKUP_PANIC 未开，
           # cmdline 传 softlockup_panic=1 也会被内核忽略。直接改源码默认值最可靠：
           # softlockup 检测到死锁(~20s)会 panic，panic 写 /dev/block/by-name/oops(mtdoops)。
+          if [ "$STAGE" -lt 3 ]; then
+            echo "[stage=$STAGE] 跳过 watchdog/hung_task 改动"
+          fi
           WD="$KERNEL_ROOT/common/kernel/watchdog.c"
-          if [ -f "$WD" ]; then
+          if [ "$STAGE" -ge 3 ] && [ -f "$WD" ]; then
             sed -i 's/IS_ENABLED(CONFIG_BOOTPARAM_SOFTLOCKUP_PANIC);/1;/' "$WD"
             if grep -qE "softlockup_panic[[:space:]]*=[[:space:]]*1" "$WD"; then
               echo "watchdog.c: softlockup_panic 默认值 = 1（CPU 死锁转 panic）"
@@ -1543,7 +1560,7 @@ jobs:
 
           # hung_task：进程 D 状态等锁死锁 -> panic（softlockup 抓不到这种）
           HT="$KERNEL_ROOT/common/kernel/hung_task.c"
-          if [ -f "$HT" ]; then
+          if [ "$STAGE" -ge 3 ] && [ -f "$HT" ]; then
             sed -i 's/IS_ENABLED(CONFIG_BOOTPARAM_HUNG_TASK_PANIC);/1;/' "$HT"
             # 超时从 120s 缩到 30s，卡屏后更快写日志
             sed -i 's/^unsigned int __read_mostly sysctl_hung_task_timeout_secs = CONFIG_DEFAULT_HUNG_TASK_TIMEOUT;/unsigned int __read_mostly sysctl_hung_task_timeout_secs = 30;/' "$HT"
