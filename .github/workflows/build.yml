@@ -1879,6 +1879,27 @@ jobs:
           fi
           echo "[+] 通用内核崩溃日志已集成（obj-y 内建，写 /mnt/vendor/persist/kernel-event.log）"
 
+      - name: 集成 rawdump_log（rawdump 分区日志，抓 memcomp 卡一屏）
+        # 6.1 移植自 NikoRurQwQRuaaMeow/chirunoneko_kernel_rawdump_log_debug-modules：
+        # 把 printk 写到 /dev/block/by-name/rawdump（raw 分区），重启/panic 后仍可读，
+        # 解决 houji 上 pstore/ramoops 不可用、卡一屏啥也留不下的问题。
+        # 必须 obj-y 内建：memcomp 卡点在 late_initcall，.ko 模块那时还没加载，抓不到。
+        # 参数硬编码默认值（log_part=rawdump / log_every_ms=2000 / ring=128MB），
+        # 不依赖 boot cmdline。读回：下次开机 root 下 dd + tools/rawdump_read.py。
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          RD_SRC="$GITHUB_WORKSPACE/scripts/rawdump_log/rawdump_log.c"
+          RD_DST="common/drivers/misc/rawdump_log.c"
+          if [ ! -f "$RD_SRC" ]; then
+            echo "::warning::rawdump_log.c 不存在，跳过 rawdump 日志集成"
+            exit 0
+          fi
+          cp "$RD_SRC" "$RD_DST"
+          if ! grep -Fq 'obj-y += rawdump_log.o' common/drivers/misc/Makefile; then
+            echo 'obj-y += rawdump_log.o' >> common/drivers/misc/Makefile
+          fi
+          echo "[+] rawdump_log 已集成（obj-y 内建，写 /dev/block/by-name/rawdump）"
+
       - name: 配置内核选项
         working-directory: ${{ env.KERNEL_ROOT }}
         run: |
