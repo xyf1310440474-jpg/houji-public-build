@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sun, 20 Dec 2026 16:25:42 +0800
+Subject: [PATCH 03/17] mm: expose folio_put_wait_locked internally
+
+---
+ mm/filemap.c  | 2 +-
+ mm/internal.h | 1 +
+ 2 files changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/mm/filemap.c b/mm/filemap.c
+index 9496ce739eb6f40cc0b24ddd8d5fb4db53d48042..83899ff590a07d1bbe225b967c4064b13eaa8b9d 100644
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -1511,7 +1511,7 @@ EXPORT_SYMBOL(folio_wait_bit_killable);
+  *
+  * Return: 0 if the folio was unlocked or -EINTR if interrupted by a signal.
+  */
+-static int folio_put_wait_locked(struct folio *folio, int state)
++int folio_put_wait_locked(struct folio *folio, int state)
+ {
+ 	return folio_wait_bit_common(folio, PG_locked, state, DROP);
+ }
+diff --git a/mm/internal.h b/mm/internal.h
+index c7370446e8df1c9e34d9d01cb09231b8f0feda02..fe7d44110ba5a4283597f51e1c301c37576e0413 100644
+--- a/mm/internal.h
++++ b/mm/internal.h
+@@ -213,6 +213,7 @@ pgprot_t __init early_memremap_pgprot_adjust(resource_size_t phys_addr,
+  */
+ int isolate_lru_page(struct page *page);
+ int folio_isolate_lru(struct folio *folio);
++int folio_put_wait_locked(struct folio *folio, int state);
+ void putback_lru_page(struct page *page);
+ void folio_putback_lru(struct folio *folio);
+ extern void reclaim_throttle(pg_data_t *pgdat, enum vmscan_throttle_state reason);
+-- 
+2.43.0
+

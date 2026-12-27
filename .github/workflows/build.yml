@@ -1455,133 +1455,83 @@ jobs:
             fi
           fi
 
-      # ===== memcomp 探路集成（6.1 backport，替代 ZRAM）=====
-      # OS4 上动 zram 压缩算法必重启，memcomp 走页表压缩、与 zram/zswap 互斥，
-      # 是绕开该问题的路线。
-      #
-      # 补丁来源（按贡献者标注，勿再只写 ferstar）：
-      #   - 上游实现：nakixii/memcomp（Linux 6.12.23 RFC，memcomp 原作者）
-      #   - 6.1 回移植：ltcdz5/memcomp 的 port/6.1-sm8650 分支
-      #     （003-memcomp.patch = 其 0002+0003 合并，102 个新增文件 blob SHA 一致；
-      #       0004-6.1-kunit-compat.patch 亦来自该回移植）
-      #     仓库：https://github.com/ltcdz5/memcomp/tree/port/6.1-sm8650
-      #   - 005-runtime-codec：ferstar/kernel_manifest v20261125
-      #     （已在 GT5 Pro / Android 16 / 6.1.118 真机验证）
-      # 本仓库仅做集成与适配（houji / SM8650 / 6.1.157 GKI）。
-      - name: 集成 memcomp（替代 ZRAM，探路）
-        # use_memcomp 开关控制（默认关）。memcomp 与 zram 互斥，OS4 动 zram 算法会重启，
-        # 故 memcomp 是绕开该问题的路线。补丁：003-memcomp(核心) + 005-runtime-codec(热切)。
-        # 001-lz4 已放弃：lib/lz4 v1.11.1 升级会改 LZ4_compress_default 符号签名，
-        # 破坏 GKI KMI（bazel kmi_symbol_list_strict_mode 报 missing 符号），
-        # 且改 GKI lz4 导出符号有 vendor 模块兼容风险。用 157 原版 lz4 同步 scomp。
+      # ===== memcomp 集成（参考 devil966 已验证方案，17 个 ACK 6.1 移植补丁）=====
+      # 来源：devil966/android-gki-github-actions-ci-github-2（houji GKI 6.1 memcomp 移植，
+      #   同基线 6.1.157-android14-11-g14047afecd8b-ab16012876，真机验证 boot_completed=1、
+      #   memcomp 生效(compressor=zstd)、zram 模块 0、Wi-Fi/蓝牙正常）。补丁=上游 nakixii/memcomp
+      #   的 6.1 移植 0001~0017。与 zram 强制互斥：ZRAM=n/ZSWAP=n，启用 MEMCOMP+ZSMALLOC+CRYPTO_ZSTD。
+      # 关键：必须关闭 CONFIG_MODULE_SIG_PROTECT（自编译内核签名对不上原厂 system_dlkm，
+      #   开着会先拒载 rfkill.ko → WiFi/蓝牙缺符号 → 卡开机动画；参考仓库已实证）。
+      # vendor_boot 的 zram/zsmalloc.ko 由打包阶段删除（双保险，见打包步骤）。
+      - name: 集成 memcomp（参考 devil966 方案，替换旧探路补丁）
         if: ${{ inputs.use_memcomp == true }}
-        working-directory: ${{ env.KERNEL_ROOT }}/common
+        working-directory: ${{ env.KERNEL_ROOT }}
         run: |
+          set -euo pipefail
           MC="$MEMCOMP_PATCHES"
-          STAGE="${{ inputs.memcomp_stage || '3' }}"
-          echo "==== memcomp 二分层次: stage=$STAGE (1=最小 2=+短路弃载 3=完整诊断) ===="
-          echo "==== memcomp 6.1 backport 集成 ===="
-          applied=0
-          for pf in 003-memcomp.patch; do
-            if [ ! -f "$MC/$pf" ]; then
-              echo "::error::memcomp 补丁缺失: $MC/$pf"
+          COMMON="$KERNEL_ROOT/common"
+          echo "==== memcomp 集成（参考 devil966 17 补丁方案）===="
+
+          # ---- 1. 按文件名序 apply 17 个补丁（git apply，失败即中断，不静默）----
+          mapfile -t patches < <(find "$MC" -maxdepth 1 -type f -name '*.patch' | sort)
+          echo "待 apply 补丁数: ${#patches[@]}"
+          for pf in "${patches[@]}"; do
+            echo "Applying $(basename "$pf")"
+            if ! git -C "$COMMON" apply --check "$pf" 2>/tmp/mcp_err; then
+              echo "::error::补丁无法干净 apply: $(basename "$pf")"
+              cat /tmp/mcp_err
               exit 1
             fi
-            MC_APPLY_LOG="$GITHUB_WORKSPACE/memcomp_apply.log"
-            if patch -p1 -F3 --forward < "$MC/$pf" >"$MC_APPLY_LOG" 2>&1; then
-              echo "  OK $pf"
-              applied=$((applied+1))
-            else
-              echo "::error::memcomp 补丁应用失败: $pf"
-              grep -nE "FAILED|Reversed|previously applied|can't find|does not apply|No such file" "$MC_APPLY_LOG" || true
-              tail -40 "$MC_APPLY_LOG"
-              exit 1
-            fi
+            git -C "$COMMON" apply "$pf"
           done
-          echo "memcomp 补丁应用完成: $applied/1 (003 已含 0002)"
-
-          # vmscan.c 的 include 锚点在 6.1.118->6.1.157 间漂移，补丁里已剔除该 hunk，
-          # 用 sed 在 swap.h 后兜底插入 memcomp.h。
-          VMS="$KERNEL_ROOT/common/mm/vmscan.c"
-          if ! grep -q "#include <linux/memcomp.h>" "$VMS"; then
-            sed -i '/#include <linux\/swap.h>/a #include <linux/memcomp.h>' "$VMS"
-            echo "已给 vmscan.c 插入 memcomp.h include"
+          if find "$COMMON" -type f \( -name '*.rej' -o -name '*.orig' \) -print -quit | grep -q .; then
+            echo "::error::补丁应用残留 rej/orig 文件"
+            find "$COMMON" -type f \( -name '*.rej' -o -name '*.orig' \) -print
+            exit 1
           fi
+          echo "[+] 17 补丁全部干净 apply"
 
-          # gki_defconfig: ZRAM/ZSWAP 互斥必须关闭；启用 memcomp（默认 lz4 同步压缩）
-          CFG="$KERNEL_ROOT/common/arch/arm64/configs/gki_defconfig"
+          # ---- 2. 配置 gki_defconfig（对齐参考 configure_memcomp.sh）----
+          CFG="$COMMON/arch/arm64/configs/gki_defconfig"
           sed -i '/^CONFIG_ZRAM=/d; /^# CONFIG_ZRAM /d; /^CONFIG_ZSWAP=/d; /^# CONFIG_ZSWAP /d; /^CONFIG_ZSMALLOC=/d; /^# CONFIG_ZSMALLOC /d; /^CONFIG_MEMCOMP/d' "$CFG"
-          printf 'CONFIG_SWAP=y\n# CONFIG_ZRAM is not set\n# CONFIG_ZSWAP is not set\nCONFIG_ZSMALLOC=y\nCONFIG_MEMCOMP=y\nCONFIG_MEMCOMP_DEFAULT_COMPRESSOR="zstd"\n' >> "$CFG"
-          # ZRAM=n + ZSMALLOC=y：MEMCOMP Kconfig 要求 ZRAM=n，且 select ZSMALLOC 强制内建
-          for ML in "$KERNEL_ROOT/common/modules.bzl" "$KERNEL_ROOT/common/bazel/modules.bzl" "$KERNEL_ROOT/common/bazel/modules_private.bzl"; do
+          # 注意：本构建链用 diff $DEFCONFIG.orig $DEFCONFIG 提取新增行(^>)做 fragment 再还原 defconfig，
+          # 所以"关闭某项"必须写成 '# CONFIG_X is not set'（进 fragment），不能只删行（删行不进 fragment、还原后失效）。
+          sed -i '/^CONFIG_MODULE_SIG_PROTECT=/d; /^# CONFIG_MODULE_SIG_PROTECT/d' "$CFG"
+          grep -q '^CONFIG_MODULE_SIG=y' "$CFG" || echo 'CONFIG_MODULE_SIG=y' >> "$CFG"
+          grep -q '^CONFIG_MODVERSIONS=y' "$CFG" || echo 'CONFIG_MODVERSIONS=y' >> "$CFG"
+          {
+            echo '# CONFIG_ZRAM is not set'
+            echo '# CONFIG_ZSWAP is not set'
+            echo '# CONFIG_MODULE_SIG_PROTECT is not set'
+            echo 'CONFIG_SWAP=y'
+            echo 'CONFIG_ZSMALLOC=y'
+            echo 'CONFIG_MEMCOMP=y'
+            echo 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="zstd"'
+            echo 'CONFIG_CRYPTO_ZSTD=y'
+            echo 'CONFIG_ZSTD_COMPRESS=y'
+            echo 'CONFIG_ZSTD_DECOMPRESS=y'
+            echo 'CONFIG_XXHASH=y'
+          } >> "$CFG"
+          echo "[+] gki_defconfig 已写入 memcomp 配置，MODULE_SIG_PROTECT 已关闭"
+          grep -nE 'MODULE_SIG_PROTECT|MODULE_SIG=|CONFIG_MEMCOMP=|ZSMALLOC=|CRYPTO_ZSTD=' "$CFG" || true
+
+          # ---- 3. modules.bzl 删除 zram.ko/zsmalloc.ko（0014 补丁已做，此处兜底）----
+          for ML in "$COMMON/modules.bzl" "$COMMON/bazel/modules.bzl" "$COMMON/bazel/modules_private.bzl"; do
             [ -f "$ML" ] || continue
             sed -i '/"drivers\/block\/zram\/zram.ko",/d; /"mm\/zsmalloc.ko",/d' "$ML"
           done
-          echo "已写入 memcomp defconfig 配置并清理 modules.bzl"
-          # ===== 短路弃载（stage>=2）：zsmalloc=y 内建导致 vendor init 加载 zsmalloc.ko duplicate symbol exit 127 =====
-          if [ "$STAGE" -ge 2 ]; then
-            MC_MOD="$KERNEL_ROOT/common/kernel/module/main.c"
-            if [ -f "$MC_MOD" ]; then
-              python3 "$GITHUB_WORKSPACE/scripts/memcomp_fixes/skip_builtin_modules.py" "$MC_MOD" || { echo "::error::短路弃载注入失败（锚点不匹配）"; exit 1; }
-            else
-              echo "::warning::module/main.c 不存在，跳过短路弃载"
-            fi
+
+          # ---- 4. 内核侧短路弃载（zram/zsmalloc 按名跳过）——与 vendor_boot 删 .ko 双保险 ----
+          MC_MOD="$COMMON/kernel/module/main.c"
+          if [ -f "$MC_MOD" ]; then
+            python3 "$GITHUB_WORKSPACE/scripts/memcomp_fixes/skip_builtin_modules.py" "$MC_MOD" \
+              || { echo "::error::短路弃载注入失败（锚点不匹配）"; exit 1; }
+            echo "[+] 短路弃载已注入（vendor_boot 若残留 zram/zsmalloc.ko 也不会加载）"
           else
-            echo "[stage=$STAGE] 跳过短路弃载（最小核心层）"
-          fi
-          # ===== memcomp 自写磁盘日志（mtdoops 实测抓不到 panic，唯一可靠通道）=====
-          # 在 init/select_worker/memcomp_start 关键点写 /data/memcomp-boot.log，
-          # 卡屏时能看出执行到哪一步；重启后文件仍在（/data 持久）。
-          if [ "$STAGE" -ge 3 ]; then
-            MC_SRC="$KERNEL_ROOT/common/mm/memcomp.c"
-            if [ -f "$MC_SRC" ]; then
-              python3 "$GITHUB_WORKSPACE/scripts/memcomp_fixes/inject_memcomp_diag.py" "$MC_SRC" \
-                || echo "::warning::memcomp 诊断插桩失败（不影响构建）"
-            else
-              echo "::warning::mm/memcomp.c 不存在，跳过诊断插桩"
-            fi
-          else
-            echo "[stage=$STAGE] 跳过诊断插桩"
+            echo "::warning::kernel/module/main.c 不存在，跳过短路弃载"
           fi
 
-          # ===== memcomp 卡屏诊断：softlockup 死锁直接 panic（写 mtdoops 日志）=====
-          # 小米 boot.img header cmdline 为空、cmdline 走 bootloader/bootconfig，
-          # AnyKernel3 patch_cmdline 改不到生效位置；且 BOOTPARAM_SOFTLOCKUP_PANIC 未开，
-          # cmdline 传 softlockup_panic=1 也会被内核忽略。直接改源码默认值最可靠：
-          # softlockup 检测到死锁(~20s)会 panic，panic 写 /dev/block/by-name/oops(mtdoops)。
-          if [ "$STAGE" -lt 3 ]; then
-            echo "[stage=$STAGE] 跳过 watchdog/hung_task 改动"
-          fi
-          WD="$KERNEL_ROOT/common/kernel/watchdog.c"
-          if [ "$STAGE" -ge 3 ] && [ -f "$WD" ]; then
-            sed -i 's/IS_ENABLED(CONFIG_BOOTPARAM_SOFTLOCKUP_PANIC);/1;/' "$WD"
-            if grep -qE "softlockup_panic[[:space:]]*=[[:space:]]*1" "$WD"; then
-              echo "watchdog.c: softlockup_panic 默认值 = 1（CPU 死锁转 panic）"
-            else
-              echo "::warning::watchdog.c 未匹配 softlockup_panic"
-            fi
-          fi
-
-          # hung_task：进程 D 状态等锁死锁 -> panic（softlockup 抓不到这种）
-          HT="$KERNEL_ROOT/common/kernel/hung_task.c"
-          if [ "$STAGE" -ge 3 ] && [ -f "$HT" ]; then
-            sed -i 's/IS_ENABLED(CONFIG_BOOTPARAM_HUNG_TASK_PANIC);/1;/' "$HT"
-            # 超时从 120s 缩到 30s，卡屏后更快写日志
-            sed -i 's/^unsigned int __read_mostly sysctl_hung_task_timeout_secs = CONFIG_DEFAULT_HUNG_TASK_TIMEOUT;/unsigned int __read_mostly sysctl_hung_task_timeout_secs = 30;/' "$HT"
-            grep -qE "hung_task_panic" "$HT" && echo "hung_task.c 已处理" 
-            if grep -q "IS_ENABLED(CONFIG_BOOTPARAM_HUNG_TASK_PANIC)" "$HT"; then
-              echo "::warning::hung_task_panic 未替换（锚点可能变了）"
-            else
-              echo "hung_task.c: hung_task_panic = 1, timeout = 30s（D 状态死锁转 panic）"
-            fi
-          fi
-
-          # panic_on_warn 不注入：无害 WARN 会放大成 panic 导致「一直重启」，只保留真死锁的 panic（softlockup + hung_task）
-
-          # 确认 CONFIG：开 hung_task panic 支持
-          CFG2="$KERNEL_ROOT/common/arch/arm64/configs/gki_defconfig"
-          printf 'CONFIG_BOOTPARAM_HUNG_TASK_PANIC=y\nCONFIG_DEFAULT_HUNG_TASK_TIMEOUT=30\n' >> "$CFG2"
-          echo "诊断已注入：softlockup+hung_task+panic_on_warn -> mtdoops"
+          echo "[+] memcomp 集成完成（17 补丁 + 配置 + modules.bzl + 短路弃载）"
 
       - name: 添加 BBG 基带保护补丁
         if: inputs.use_bbg

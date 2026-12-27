@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Thu, 24 Dec 2026 22:08:32 +0800
+Subject: [PATCH 15/17] mm: Kconfig avoid MEMCOMP/ZRAM/CRYPTO_ZSTD dependency
+ cycle
+
+---
+ mm/Kconfig | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/mm/Kconfig b/mm/Kconfig
+index 22504d0d66a1e06e437a98c2824694446c40671a..5c2a147fd554e9f69069cd487bfac366286cc284 100644
+--- a/mm/Kconfig
++++ b/mm/Kconfig
+@@ -176,8 +176,13 @@ config MEMCOMP
+ 	# whole folio because a 64-bit kernel has no highmem.
+ 	#
+ 	depends on MMU && 64BIT && CRYPTO && SWAP && ZRAM=n && !ZSWAP
++	#
++	# CRYPTO_ZSTD must be built in.  Selecting it here would create a
++	# recursive dependency: ZRAM depends on one of the compressors and is
++	# disabled above, while this symbol would select CRYPTO_ZSTD back.
++	#
++	depends on CRYPTO_ZSTD=y
+ 	select ZSMALLOC
+-	select CRYPTO_ZSTD
+ 	select XXHASH
+ 	default n
+ 	help
+-- 
+2.43.0
+

@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sun, 20 Dec 2026 16:25:13 +0800
+Subject: [PATCH 01/17] swap: reserve last ordinary type for memcomp
+
+---
+ include/linux/swap.h    | 47 +++++++++++++++++++++++++++++++----------
+ include/linux/swapops.h | 22 +++++++++++++++++++
+ 2 files changed, 58 insertions(+), 11 deletions(-)
+
+diff --git a/include/linux/swap.h b/include/linux/swap.h
+index 4366c77be506d2290f13254aba82377164a2e1f8..c5ea3f55a0e9adf88c4839994ff2adf56480ed0f 100644
+--- a/include/linux/swap.h
++++ b/include/linux/swap.h
+@@ -58,9 +58,16 @@ static inline int current_is_kswapd(void)
+  */
+ 
+ #define SWP_SWAPIN_ERROR_NUM 1
++
++#ifdef CONFIG_MEMCOMP
++#define SWP_MEMCOMP_NUM 1
++#else
++#define SWP_MEMCOMP_NUM 0
++#endif
++
+ #define SWP_SWAPIN_ERROR     (MAX_SWAPFILES + SWP_HWPOISON_NUM + \
+ 			     SWP_MIGRATION_NUM + SWP_DEVICE_NUM + \
+-			     SWP_PTE_MARKER_NUM)
++			     SWP_PTE_MARKER_NUM + SWP_MEMCOMP_NUM)
+ /*
+  * PTE markers are used to persist information onto PTEs that are mapped with
+  * file-backed memories.  As its name "PTE" hints, it should only be applied to
+@@ -69,7 +76,8 @@ static inline int current_is_kswapd(void)
+ #ifdef CONFIG_PTE_MARKER
+ #define SWP_PTE_MARKER_NUM 1
+ #define SWP_PTE_MARKER     (MAX_SWAPFILES + SWP_HWPOISON_NUM + \
+-			    SWP_MIGRATION_NUM + SWP_DEVICE_NUM)
++			    SWP_MIGRATION_NUM + SWP_DEVICE_NUM + \
++			    SWP_MEMCOMP_NUM)
+ #else
+ #define SWP_PTE_MARKER_NUM 0
+ #endif
+@@ -88,10 +96,11 @@ static inline int current_is_kswapd(void)
+  */
+ #ifdef CONFIG_DEVICE_PRIVATE
+ #define SWP_DEVICE_NUM 4
+-#define SWP_DEVICE_WRITE (MAX_SWAPFILES+SWP_HWPOISON_NUM+SWP_MIGRATION_NUM)
+-#define SWP_DEVICE_READ (MAX_SWAPFILES+SWP_HWPOISON_NUM+SWP_MIGRATION_NUM+1)
+-#define SWP_DEVICE_EXCLUSIVE_WRITE (MAX_SWAPFILES+SWP_HWPOISON_NUM+SWP_MIGRATION_NUM+2)
+-#define SWP_DEVICE_EXCLUSIVE_READ (MAX_SWAPFILES+SWP_HWPOISON_NUM+SWP_MIGRATION_NUM+3)
++#define SWP_DEVICE_WRITE (MAX_SWAPFILES + SWP_MEMCOMP_NUM + \
++			  SWP_HWPOISON_NUM + SWP_MIGRATION_NUM)
++#define SWP_DEVICE_READ (SWP_DEVICE_WRITE + 1)
++#define SWP_DEVICE_EXCLUSIVE_WRITE (SWP_DEVICE_WRITE + 2)
++#define SWP_DEVICE_EXCLUSIVE_READ (SWP_DEVICE_WRITE + 3)
+ #else
+ #define SWP_DEVICE_NUM 0
+ #endif
+@@ -107,9 +116,10 @@ static inline int current_is_kswapd(void)
+  */
+ #ifdef CONFIG_MIGRATION
+ #define SWP_MIGRATION_NUM 3
+-#define SWP_MIGRATION_READ (MAX_SWAPFILES + SWP_HWPOISON_NUM)
+-#define SWP_MIGRATION_READ_EXCLUSIVE (MAX_SWAPFILES + SWP_HWPOISON_NUM + 1)
+-#define SWP_MIGRATION_WRITE (MAX_SWAPFILES + SWP_HWPOISON_NUM + 2)
++#define SWP_MIGRATION_READ (MAX_SWAPFILES + SWP_MEMCOMP_NUM + \
++			    SWP_HWPOISON_NUM)
++#define SWP_MIGRATION_READ_EXCLUSIVE (SWP_MIGRATION_READ + 1)
++#define SWP_MIGRATION_WRITE (SWP_MIGRATION_READ + 2)
+ #else
+ #define SWP_MIGRATION_NUM 0
+ #endif
+@@ -119,16 +129,31 @@ static inline int current_is_kswapd(void)
+  */
+ #ifdef CONFIG_MEMORY_FAILURE
+ #define SWP_HWPOISON_NUM 1
+-#define SWP_HWPOISON		MAX_SWAPFILES
++#define SWP_HWPOISON		(MAX_SWAPFILES + SWP_MEMCOMP_NUM)
+ #else
+ #define SWP_HWPOISON_NUM 0
+ #endif
+ 
+ #define MAX_SWAPFILES \
+-	((1 << MAX_SWAPFILES_SHIFT) - SWP_DEVICE_NUM - \
++	((1 << MAX_SWAPFILES_SHIFT) - SWP_MEMCOMP_NUM - SWP_DEVICE_NUM - \
+ 	SWP_MIGRATION_NUM - SWP_HWPOISON_NUM - \
+ 	SWP_PTE_MARKER_NUM - SWP_SWAPIN_ERROR_NUM)
+ 
++#ifdef CONFIG_MEMCOMP
++#define SWP_MEMCOMP MAX_SWAPFILES
++#endif
++
++#if SWP_SWAPIN_ERROR != (1 << MAX_SWAPFILES_SHIFT) - 1
++#error "special swap type numbering overflow"
++#endif
++
++#ifdef CONFIG_MEMCOMP
++#if SWP_MEMCOMP != MAX_SWAPFILES || \
++    SWP_MEMCOMP >= (1 << MAX_SWAPFILES_SHIFT)
++#error "invalid memcomp swap entry type"
++#endif
++#endif
++
+ /*
+  * Magic header for a swap area. The first part of the union is
+  * what the swap magic looks like for the old (limited to 128MB)
+diff --git a/include/linux/swapops.h b/include/linux/swapops.h
+index 1f59f9edcc24127a9edec19d93ac01da4ff9268c..e9d1434e89cee79149009650141de62a53fcc9d3 100644
+--- a/include/linux/swapops.h
++++ b/include/linux/swapops.h
+@@ -109,6 +109,28 @@ static inline pgoff_t swp_offset(swp_entry_t entry)
+ 	return entry.val & SWP_OFFSET_MASK;
+ }
+ 
++#ifdef CONFIG_MEMCOMP
++static inline bool is_memcomp_entry(swp_entry_t entry)
++{
++	return swp_type(entry) == SWP_MEMCOMP;
++}
++
++static inline swp_entry_t make_memcomp_entry(pgoff_t offset)
++{
++	return swp_entry(SWP_MEMCOMP, offset);
++}
++#else
++static inline bool is_memcomp_entry(swp_entry_t entry)
++{
++	return false;
++}
++
++static inline swp_entry_t make_memcomp_entry(pgoff_t offset)
++{
++	return swp_entry(0, 0);
++}
++#endif
++
+ /*
+  * This should only be called upon a pfn swap entry to get the PFN stored
+  * in the swap entry.  Please refers to is_pfn_swap_entry() for definition
+-- 
+2.43.0
+

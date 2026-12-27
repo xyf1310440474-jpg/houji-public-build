@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Thu, 24 Dec 2026 23:03:31 +0800
+Subject: [PATCH 17/17] kunit: run memcomp tests before rootfs, enable TMPFS
+
+---
+ init/main.c                   | 9 +++++----
+ mm/memcomp/tests/.kunitconfig | 2 ++
+ 2 files changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/init/main.c b/init/main.c
+index 04ec5f877e6855b7f5be3b1fe8e6467921282466..4f7de33df86b95fb15b42f82f11d6e41f7a471dd 100644
+--- a/init/main.c
++++ b/init/main.c
+@@ -1579,10 +1579,6 @@ static int __ref kernel_init(void *unused)
+ 
+ 	do_sysctl_args();
+ 
+-#ifdef CONFIG_MEMCOMP_KUNIT_TEST
+-	kunit_run_all_tests();
+-#endif
+-
+ 	if (ramdisk_execute_command) {
+ 		ret = run_init_process(ramdisk_execute_command);
+ 		if (!ret)
+@@ -1672,6 +1668,11 @@ static noinline void __init kernel_init_freeable(void)
+ 
+ 	do_basic_setup();
+ 
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++	/* Run before prepare_namespace(): KUnit QEMU has no rootfs. */
++	kunit_run_all_tests();
++#endif
++
+ 	wait_for_initramfs();
+ 	console_on_rootfs();
+ 
+diff --git a/mm/memcomp/tests/.kunitconfig b/mm/memcomp/tests/.kunitconfig
+index b12961ed5179edac7536bd29acb37bcb36fbbad2..4bef07fc9bfa3b78f6497bb214f5439a0f29bc10 100644
+--- a/mm/memcomp/tests/.kunitconfig
++++ b/mm/memcomp/tests/.kunitconfig
+@@ -14,3 +14,5 @@ CONFIG_CRYPTO_LZ4=y
+ CONFIG_CGROUPS=y
+ CONFIG_MEMCG=y
+ CONFIG_KSM=y
++# shmem_fallocate() is compiled only under CONFIG_TMPFS.
++CONFIG_TMPFS=y
+-- 
+2.43.0
+

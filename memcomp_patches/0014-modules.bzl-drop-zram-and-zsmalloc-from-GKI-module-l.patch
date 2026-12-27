@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Thu, 24 Dec 2026 21:35:14 +0800
+Subject: [PATCH 14/17] modules.bzl: drop zram and zsmalloc from GKI module
+ list
+
+---
+ modules.bzl | 2 --
+ 1 file changed, 2 deletions(-)
+
+diff --git a/modules.bzl b/modules.bzl
+index 52d92225aab4cc5fc507c2f5f6c82a2ef939a07d..702820dc22d5bd74e15eed2a6601bec09eef4382 100644
+--- a/modules.bzl
++++ b/modules.bzl
+@@ -8,7 +8,6 @@ This module contains a full list of kernel modules
+ 
+ _COMMON_GKI_MODULES_LIST = [
+     # keep sorted
+-    "drivers/block/zram/zram.ko",
+     "drivers/bluetooth/btbcm.ko",
+     "drivers/bluetooth/btqca.ko",
+     "drivers/bluetooth/btsdio.ko",
+@@ -40,7 +39,6 @@ _COMMON_GKI_MODULES_LIST = [
+     "drivers/usb/serial/usbserial.ko",
+     "kernel/kheaders.ko",
+     "lib/crypto/libarc4.ko",
+-    "mm/zsmalloc.ko",
+     "net/6lowpan/6lowpan.ko",
+     "net/6lowpan/nhc_dest.ko",
+     "net/6lowpan/nhc_fragment.ko",
+-- 
+2.43.0
+

@@ -1,11 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sun, 20 Dec 2026 16:54:06 +0800
+Subject: [PATCH 07/17] kunit: add memcomp-gated 6.1 compatibility APIs
+
+---
+ include/kunit/resource.h    |  11 ++++
+ include/kunit/static_stub.h |  60 ++++++++++++++++++
+ include/kunit/test-bug.h    |  23 +++++++
+ include/kunit/test.h        |  45 ++++++++++++++
+ lib/kunit/Makefile          |   5 ++
+ lib/kunit/resource.c        | 101 ++++++++++++++++++++++++++++++
+ lib/kunit/static_stub.c     | 121 ++++++++++++++++++++++++++++++++++++
+ lib/kunit/user_alloc.c      | 118 +++++++++++++++++++++++++++++++++++
+ mm/Kconfig                  |  24 +++++++
+ 9 files changed, 508 insertions(+)
+ create mode 100644 include/kunit/static_stub.h
+ create mode 100644 lib/kunit/static_stub.c
+ create mode 100644 lib/kunit/user_alloc.c
+
 diff --git a/include/kunit/resource.h b/include/kunit/resource.h
-index cf6fb8f2ac1bd15d9a8526cf954c04b8c7fde3be..9377d128962951c3d64872d2cf976ff189685b3e 100644
+index cf6fb8f2ac1bd15d9a8526cf954c04b8c7fde3be..d37b84e48dd72e2a2a00b70dfb8727817759a565 100644
 --- a/include/kunit/resource.h
 +++ b/include/kunit/resource.h
-@@ -387,4 +387,13 @@ static inline int kunit_destroy_named_resource(struct kunit *test,
+@@ -387,4 +387,15 @@ static inline int kunit_destroy_named_resource(struct kunit *test,
   */
  void kunit_remove_resource(struct kunit *test, struct kunit_resource *res);
  
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
 +/* A 'deferred action' function to be used with kunit_add_action. */
 +typedef void (kunit_action_t)(void *);
 +
@@ -14,14 +35,15 @@ index cf6fb8f2ac1bd15d9a8526cf954c04b8c7fde3be..9377d128962951c3d64872d2cf976ff1
 +			      void *ctx);
 +void kunit_remove_action(struct kunit *test, kunit_action_t *action, void *ctx);
 +void kunit_release_action(struct kunit *test, kunit_action_t *action, void *ctx);
++#endif
 +
  #endif /* _KUNIT_RESOURCE_H */
 diff --git a/include/kunit/static_stub.h b/include/kunit/static_stub.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..101a110539a033dd463ceeae815c1e34649077a9
+index 0000000000000000000000000000000000000000..2f1a51e1c31ed497baa19844468511ec6b8a4d97
 --- /dev/null
 +++ b/include/kunit/static_stub.h
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,60 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * KUnit function redirection (static stubbing) API.
@@ -35,6 +57,8 @@ index 0000000000000000000000000000000000000000..101a110539a033dd463ceeae815c1e34
 + */
 +#ifndef _KUNIT_STATIC_STUB_H
 +#define _KUNIT_STATIC_STUB_H
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
 +
 +#if !IS_ENABLED(CONFIG_KUNIT)
 +
@@ -79,14 +103,16 @@ index 0000000000000000000000000000000000000000..101a110539a033dd463ceeae815c1e34
 +
 +#endif
 +#endif
++#endif
 diff --git a/include/kunit/test-bug.h b/include/kunit/test-bug.h
-index 5fc58081d511162db586b868caa4697547ef2bb2..d6c76fd23852853ba4cafb3a9d7bb19c92a28e86 100644
+index 5fc58081d511162db586b868caa4697547ef2bb2..c78686b9b7301f275bae78111414bca30e97b73a 100644
 --- a/include/kunit/test-bug.h
 +++ b/include/kunit/test-bug.h
-@@ -9,6 +9,27 @@
+@@ -9,6 +9,29 @@
  #ifndef _KUNIT_TEST_BUG_H
  #define _KUNIT_TEST_BUG_H
  
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
 +struct kunit;
 +
 +#if IS_ENABLED(CONFIG_KUNIT)
@@ -107,18 +133,20 @@ index 5fc58081d511162db586b868caa4697547ef2bb2..d6c76fd23852853ba4cafb3a9d7bb19c
 +	return NULL;
 +}
 +#endif
++#endif
 +
  #define kunit_fail_current_test(fmt, ...) \
  	__kunit_fail_current_test(__FILE__, __LINE__, fmt, ##__VA_ARGS__)
  
 diff --git a/include/kunit/test.h b/include/kunit/test.h
-index ebcdbddf8344de579bc5acce64433a5194ce64ce..ff49694e1312a7da0f8eb941b16baa2a332ce3b6 100644
+index ebcdbddf8344de579bc5acce64433a5194ce64ce..69c19116e4fa3fe81c1b727bc6aed6e519f32c3d 100644
 --- a/include/kunit/test.h
 +++ b/include/kunit/test.h
-@@ -369,6 +369,23 @@ static inline void *kunit_kcalloc(struct kunit *test, size_t n, size_t size, gfp
+@@ -369,6 +369,25 @@ static inline void *kunit_kcalloc(struct kunit *test, size_t n, size_t size, gfp
  	return kunit_kmalloc_array(test, n, size, gfp | __GFP_ZERO);
  }
  
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
 +/**
 + * kunit_vm_mmap() - Allocate KUnit-tracked vm_mmap() area
 + * @test: The test context object.
@@ -135,14 +163,16 @@ index ebcdbddf8344de579bc5acce64433a5194ce64ce..ff49694e1312a7da0f8eb941b16baa2a
 +			    unsigned long addr, unsigned long len,
 +			    unsigned long prot, unsigned long flag,
 +			    unsigned long offset);
++#endif
 +
  void kunit_cleanup(struct kunit *test);
  
  void __printf(2, 3) kunit_log_append(char *log, const char *fmt, ...);
-@@ -698,6 +715,30 @@ do {									       \
+@@ -698,6 +717,32 @@ do {									       \
  				 fmt,					       \
  				 ##__VA_ARGS__)
  
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
 +/*
 + * 6.6 backport.  Upstream formats the differing bytes with a hexdump; this
 + * tree only has the binary/pointer assertion helpers, so these report the
@@ -166,33 +196,36 @@ index ebcdbddf8344de579bc5acce64433a5194ce64ce..ff49694e1312a7da0f8eb941b16baa2a
 +
 +#define KUNIT_EXPECT_MEMNEQ(test, left, right, size) \
 +	KUNIT_EXPECT_MEMNEQ_MSG(test, left, right, size, NULL)
++#endif
 +
  /**
   * KUNIT_EXPECT_FALSE() - Makes a test failure when the expression is not false.
   * @test: The test context object.
 diff --git a/lib/kunit/Makefile b/lib/kunit/Makefile
-index 29aff6562b42f5d82eb8ed526b5a008ab272ea04..7f458535cdcce8f3bc6bc8c5f635345d04a983a4 100644
+index 29aff6562b42f5d82eb8ed526b5a008ab272ea04..56e02847019b7d108e5c72a3320f6b0a601cf3a8 100644
 --- a/lib/kunit/Makefile
 +++ b/lib/kunit/Makefile
-@@ -2,8 +2,10 @@ obj-$(CONFIG_KUNIT) +=			kunit.o
- 
- kunit-objs +=				test.o \
- 					resource.o \
-+					static_stub.o \
- 					string-stream.o \
- 					assert.o \
-+					user_alloc.o \
+@@ -7,6 +7,11 @@ kunit-objs +=				test.o \
  					try-catch.o \
  					executor.o
  
++ifeq ($(CONFIG_MEMCOMP_KUNIT_TEST),y)
++kunit-objs +=				static_stub.o \
++					user_alloc.o
++endif
++
+ ifeq ($(CONFIG_KUNIT_DEBUGFS),y)
+ kunit-objs +=				debugfs.o
+ endif
 diff --git a/lib/kunit/resource.c b/lib/kunit/resource.c
-index c414df922f341f0dd191fe7082bc9df28578cf86..94f819c0f5fea632e814e2b71bccb2e6ca8c2e40 100644
+index c414df922f341f0dd191fe7082bc9df28578cf86..049e56eaf260ec1ffb278bf59b61b223a145e0f3 100644
 --- a/lib/kunit/resource.c
 +++ b/lib/kunit/resource.c
-@@ -10,6 +10,109 @@
+@@ -10,6 +10,107 @@
  #include <kunit/test.h>
  #include <linux/kref.h>
  
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
 +/*
 + * Deferred actions (6.6 backport).  Kept at the end of this file so the
 + * resource lookup helpers above stay untouched.
@@ -231,7 +264,6 @@ index c414df922f341f0dd191fe7082bc9df28578cf86..94f819c0f5fea632e814e2b71bccb2e6
 +
 +	return 0;
 +}
-+EXPORT_SYMBOL_GPL(kunit_add_action);
 +
 +int kunit_add_action_or_reset(struct kunit *test, void (*action)(void *),
 +			      void *ctx)
@@ -242,7 +274,6 @@ index c414df922f341f0dd191fe7082bc9df28578cf86..94f819c0f5fea632e814e2b71bccb2e6
 +		action(ctx);
 +	return res;
 +}
-+EXPORT_SYMBOL_GPL(kunit_add_action_or_reset);
 +
 +static bool __kunit_action_match(struct kunit *test,
 +				struct kunit_resource *res, void *match_data)
@@ -277,7 +308,6 @@ index c414df922f341f0dd191fe7082bc9df28578cf86..94f819c0f5fea632e814e2b71bccb2e6
 +		kunit_put_resource(res);
 +	}
 +}
-+EXPORT_SYMBOL_GPL(kunit_remove_action);
 +
 +void kunit_release_action(struct kunit *test, kunit_action_t *action, void *ctx)
 +{
@@ -294,17 +324,17 @@ index c414df922f341f0dd191fe7082bc9df28578cf86..94f819c0f5fea632e814e2b71bccb2e6
 +		kunit_put_resource(res);
 +	}
 +}
-+EXPORT_SYMBOL_GPL(kunit_release_action);
++#endif
 +
  /*
   * Used for static resources and when a kunit_resource * has been created by
   * kunit_alloc_resource().  When an init function is supplied, @data is passed
 diff --git a/lib/kunit/static_stub.c b/lib/kunit/static_stub.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..5b7554dedd2036d75a1f725829860affa1ef27b9
+index 0000000000000000000000000000000000000000..37778ab045a982d7ce6f7345c38b1e26e4ba07d8
 --- /dev/null
 +++ b/lib/kunit/static_stub.c
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,121 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * KUnit function redirection (static stubbing) API.
@@ -314,6 +344,8 @@ index 0000000000000000000000000000000000000000..5b7554dedd2036d75a1f725829860aff
 + *
 + * Backport of the upstream 6.6 implementation, without the hook table.
 + */
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
 +
 +#include <kunit/test.h>
 +#include <kunit/static_stub.h>
@@ -362,7 +394,6 @@ index 0000000000000000000000000000000000000000..5b7554dedd2036d75a1f725829860aff
 +	kunit_put_resource(res);
 +	return replacement_addr;
 +}
-+EXPORT_SYMBOL_GPL(kunit_get_static_stub_address);
 +
 +void kunit_deactivate_static_stub(struct kunit *test, void *real_fn_addr)
 +{
@@ -386,7 +417,6 @@ index 0000000000000000000000000000000000000000..5b7554dedd2036d75a1f725829860aff
 +	kunit_remove_resource(test, res);
 +	kunit_put_resource(res);
 +}
-+EXPORT_SYMBOL_GPL(kunit_deactivate_static_stub);
 +
 +void __kunit_activate_static_stub(struct kunit *test,
 +				  void *real_fn_addr,
@@ -424,13 +454,14 @@ index 0000000000000000000000000000000000000000..5b7554dedd2036d75a1f725829860aff
 +				     GFP_KERNEL, ctx);
 +	}
 +}
-+EXPORT_SYMBOL_GPL(__kunit_activate_static_stub);
++
++#endif
 diff --git a/lib/kunit/user_alloc.c b/lib/kunit/user_alloc.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..451c8c900642f4172b5f51b73ec2eb54f8494669
+index 0000000000000000000000000000000000000000..d139cbe18011725b4468b0641df45bba22628d40
 --- /dev/null
 +++ b/lib/kunit/user_alloc.c
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,118 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * KUnit userspace memory allocation resource management.
@@ -439,6 +470,9 @@ index 0000000000000000000000000000000000000000..451c8c900642f4172b5f51b73ec2eb54
 + * KUnit tests: the test kthread has no mm, so a temporary one is attached
 + * for the lifetime of the test.
 + */
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++
 +#include <kunit/resource.h>
 +#include <kunit/test.h>
 +#include <linux/kthread.h>
@@ -544,4 +578,43 @@ index 0000000000000000000000000000000000000000..451c8c900642f4172b5f51b73ec2eb54
 +		return vres->addr;
 +	return 0;
 +}
-+EXPORT_SYMBOL_GPL(kunit_vm_mmap);
++
++#endif
+diff --git a/mm/Kconfig b/mm/Kconfig
+index 3848a6f66ec96b82b70973955a87abe7474b5e0e..22504d0d66a1e06e437a98c2824694446c40671a 100644
+--- a/mm/Kconfig
++++ b/mm/Kconfig
+@@ -228,6 +228,30 @@ config MEMCOMP_PROACTIVE_CONTROLLER
+ 
+ 	  If unsure, say N.
+ 
++config MEMCOMP_KUNIT_TEST
++	bool "KUnit tests for memcomp" if !KUNIT_ALL_TESTS
++	depends on MEMCOMP && KUNIT=y
++	select MEMCOMP_DEBUG_STATS
++	default KUNIT_ALL_TESTS
++	help
++	  Build unit tests for memcomp token bounds, reference lifetime,
++	  compression execution admission, payload states, allocation flags and
++	  failure attribution, same-filled pages and swap writeback selection.
++	  The tests run at boot and do not require a swap file.
++
++	  If unsure, say N.
++
++config MEMCOMP_KUNIT_LIFECYCLE_ONLY
++	bool "Run only memcomp cluster lifecycle KUnit tests"
++	depends on MEMCOMP_KUNIT_TEST
++	default n
++	help
++	  Build the focused cluster lifecycle suite instead of the full
++	  memcomp KUnit suite.  This is a test-only option used to validate
++	  storage/aging changes under CONFIG_MEMCG.
++
++	  If unsure, say N.
++
+ config ZBUD
+ 	tristate "2:1 compression allocator (zbud)"
+ 	depends on ZSWAP
+-- 
+2.43.0
+

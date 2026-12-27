@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sun, 20 Dec 2026 16:57:03 +0800
+Subject: [PATCH 13/17] mm: reset kswapd failures on deferred memcomp progress
+
+---
+ mm/vmscan.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 1171c54dbe61cc5054695c1fe8b23dc34f88c340..cb84c6c81821a832b3cf0376b7e9a32d92803af4 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -2147,8 +2147,8 @@ static void memcomp_finish_deferred(struct memcomp_deferred *d)
+ 		memcomp_sync_batch_store(d);
+ }
+ 
+-static void memcomp_flush_deferred(struct memcomp_deferred *d,
+-				   struct scan_control *sc)
++static unsigned int memcomp_flush_deferred(struct memcomp_deferred *d,
++					   struct scan_control *sc)
+ {
+ 	LIST_HEAD(free_folios);
+ 	LIST_HEAD(ret_folios);
+@@ -2190,6 +2190,7 @@ static void memcomp_flush_deferred(struct memcomp_deferred *d,
+ 		__count_vm_events(PGSTEAL_ANON, reclaimed_anon);
+ 		__count_vm_events(PGSTEAL_FILE, reclaimed_file);
+ 	}
++	return reclaimed;
+ }
+ 
+ static void memcomp_defer_room(struct memcomp_deferred *d,
+@@ -8569,6 +8570,7 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int highest_zoneidx)
+ 	};
+ #ifdef CONFIG_MEMCOMP
+ 	struct memcomp_deferred mc_deferred;
++	unsigned int nr_memcomp_reclaimed;
+ #endif
+ 	struct memcomp_deferred *batch = NULL;
+ 
+@@ -8732,7 +8734,9 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int highest_zoneidx)
+ 
+ out:
+ #ifdef CONFIG_MEMCOMP
+-	memcomp_flush_deferred(&mc_deferred, &sc);
++	nr_memcomp_reclaimed = memcomp_flush_deferred(&mc_deferred, &sc);
++	if (nr_memcomp_reclaimed)
++		pgdat->kswapd_failures = 0;
+ #endif
+ 	if (!balanced_exit && !sc.nr_reclaimed)
+ 		pgdat->kswapd_failures++;
+-- 
+2.43.0
+

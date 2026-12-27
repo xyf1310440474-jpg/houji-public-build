@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sun, 20 Dec 2026 16:48:15 +0800
+Subject: [PATCH 04/17] crypto: add built-in zstd contexts for memcomp
+
+---
+ crypto/zstd.c                           | 59 +++++++++++++++++++++++++
+ include/crypto/internal/zstd-internal.h | 18 ++++++++
+ 2 files changed, 77 insertions(+)
+ create mode 100644 include/crypto/internal/zstd-internal.h
+
+diff --git a/crypto/zstd.c b/crypto/zstd.c
+index 154a969c83a82277d25a841b46ec2584d7361f58..26e93a12bc91b78605f48f8d5141bf1966f540f9 100644
+--- a/crypto/zstd.c
++++ b/crypto/zstd.c
+@@ -12,6 +12,7 @@
+ #include <linux/net.h>
+ #include <linux/vmalloc.h>
+ #include <linux/zstd.h>
++#include <crypto/internal/zstd-internal.h>
+ #include <crypto/internal/scompress.h>
+ 
+ 
+@@ -161,6 +162,35 @@ static int __zstd_compress(const u8 *src, unsigned int slen,
+ 	return 0;
+ }
+ 
++#if IS_BUILTIN(CONFIG_CRYPTO_ZSTD) && defined(CONFIG_MEMCOMP)
++struct zstd_ctx *zstd_encoder_alloc(void)
++{
++	struct zstd_ctx *ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
++	int ret;
++
++	if (!ctx)
++		return ERR_PTR(-ENOMEM);
++	ret = zstd_comp_init(ctx);
++	if (ret) {
++		kfree(ctx);
++		return ERR_PTR(ret);
++	}
++	return ctx;
++}
++
++void zstd_encoder_free(struct zstd_ctx *ctx)
++{
++	zstd_comp_exit(ctx);
++	kfree_sensitive(ctx);
++}
++
++int zstd_encoder_compress(struct zstd_ctx *ctx, const u8 *src,
++			  unsigned int slen, u8 *dst, unsigned int *dlen)
++{
++	return __zstd_compress(src, slen, dst, dlen, ctx);
++}
++#endif
++
+ static int zstd_compress(struct crypto_tfm *tfm, const u8 *src,
+ 			 unsigned int slen, u8 *dst, unsigned int *dlen)
+ {
+@@ -189,6 +219,35 @@ static int __zstd_decompress(const u8 *src, unsigned int slen,
+ 	return 0;
+ }
+ 
++#if IS_BUILTIN(CONFIG_CRYPTO_ZSTD) && defined(CONFIG_MEMCOMP)
++struct zstd_ctx *zstd_decoder_alloc(void)
++{
++	struct zstd_ctx *ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
++	int ret;
++
++	if (!ctx)
++		return ERR_PTR(-ENOMEM);
++	ret = zstd_decomp_init(ctx);
++	if (ret) {
++		kfree(ctx);
++		return ERR_PTR(ret);
++	}
++	return ctx;
++}
++
++void zstd_decoder_free(struct zstd_ctx *ctx)
++{
++	zstd_decomp_exit(ctx);
++	kfree_sensitive(ctx);
++}
++
++int zstd_decoder_decompress(struct zstd_ctx *ctx, const u8 *src,
++			    unsigned int slen, u8 *dst, unsigned int *dlen)
++{
++	return __zstd_decompress(src, slen, dst, dlen, ctx);
++}
++#endif
++
+ static int zstd_decompress(struct crypto_tfm *tfm, const u8 *src,
+ 			   unsigned int slen, u8 *dst, unsigned int *dlen)
+ {
+diff --git a/include/crypto/internal/zstd-internal.h b/include/crypto/internal/zstd-internal.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e052741c6ac8e903250c865f48110ba77a490fa0
+--- /dev/null
++++ b/include/crypto/internal/zstd-internal.h
+@@ -0,0 +1,18 @@
++#ifndef _CRYPTO_INTERNAL_ZSTD_INTERNAL_H
++#define _CRYPTO_INTERNAL_ZSTD_INTERNAL_H
++
++struct zstd_ctx;
++
++#if IS_BUILTIN(CONFIG_CRYPTO_ZSTD) && defined(CONFIG_MEMCOMP)
++struct zstd_ctx *zstd_encoder_alloc(void);
++void zstd_encoder_free(struct zstd_ctx *ctx);
++int zstd_encoder_compress(struct zstd_ctx *ctx, const u8 *src,
++			  unsigned int slen, u8 *dst, unsigned int *dlen);
++
++struct zstd_ctx *zstd_decoder_alloc(void);
++void zstd_decoder_free(struct zstd_ctx *ctx);
++int zstd_decoder_decompress(struct zstd_ctx *ctx, const u8 *src,
++			    unsigned int slen, u8 *dst, unsigned int *dlen);
++#endif
++
++#endif
+-- 
+2.43.0
+

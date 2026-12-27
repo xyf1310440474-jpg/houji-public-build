@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Thu, 24 Dec 2026 22:48:53 +0800
+Subject: [PATCH 16/17] kunit: run memcomp KUnit executor before init starts
+
+---
+ init/main.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/init/main.c b/init/main.c
+index 94905650a08f0748f3e66b6ece06d78573dc45d2..04ec5f877e6855b7f5be3b1fe8e6467921282466 100644
+--- a/init/main.c
++++ b/init/main.c
+@@ -103,6 +103,9 @@
+ #include <linux/stackdepot.h>
+ #include <linux/randomize_kstack.h>
+ #include <net/net_namespace.h>
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++#include <kunit/test.h>
++#endif
+ 
+ #include <asm/io.h>
+ #include <asm/setup.h>
+@@ -1576,6 +1579,10 @@ static int __ref kernel_init(void *unused)
+ 
+ 	do_sysctl_args();
+ 
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++	kunit_run_all_tests();
++#endif
++
+ 	if (ramdisk_execute_command) {
+ 		ret = run_init_process(ramdisk_execute_command);
+ 		if (!ret)
+-- 
+2.43.0
+

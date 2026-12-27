@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sun, 20 Dec 2026 16:54:03 +0800
+Subject: [PATCH 06/17] mm: preserve kswapd failure accounting with memcomp
+ batches
+
+---
+ mm/vmscan.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 8466b401e89d034cdffafb5cfa62b199ffca627e..1171c54dbe61cc5054695c1fe8b23dc34f88c340 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -8560,6 +8560,7 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int highest_zoneidx)
+ 	unsigned long nr_boost_reclaim;
+ 	unsigned long zone_boosts[MAX_NR_ZONES] = { 0, };
+ 	bool boosted;
++	bool balanced_exit = false;
+ 	struct zone *zone;
+ 	struct scan_control sc = {
+ 		.gfp_mask = GFP_KERNEL,
+@@ -8647,8 +8648,10 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int highest_zoneidx)
+ 		 * eligible zones. Note that sc.reclaim_idx is not used as
+ 		 * buffer_heads_over_limit may have adjusted it.
+ 		 */
+-		if (!nr_boost_reclaim && balanced)
++		if (!nr_boost_reclaim && balanced) {
++			balanced_exit = true;
+ 			goto out;
++		}
+ 
+ 		/* Limit the priority of boosting to avoid reclaim writeback */
+ 		if (nr_boost_reclaim && sc.priority == DEF_PRIORITY - 2)
+@@ -8731,7 +8734,7 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int highest_zoneidx)
+ #ifdef CONFIG_MEMCOMP
+ 	memcomp_flush_deferred(&mc_deferred, &sc);
+ #endif
+-	if (!sc.nr_reclaimed)
++	if (!balanced_exit && !sc.nr_reclaimed)
+ 		pgdat->kswapd_failures++;
+ 	clear_reclaim_active(pgdat, highest_zoneidx);
+ 
+-- 
+2.43.0
+

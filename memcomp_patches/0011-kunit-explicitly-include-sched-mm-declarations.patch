@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sun, 20 Dec 2026 16:55:27 +0800
+Subject: [PATCH 11/17] kunit: explicitly include sched mm declarations
+
+---
+ lib/kunit/user_alloc.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/lib/kunit/user_alloc.c b/lib/kunit/user_alloc.c
+index d139cbe18011725b4468b0641df45bba22628d40..fbe2235b2665537449fb463db21bf948f53ab652 100644
+--- a/lib/kunit/user_alloc.c
++++ b/lib/kunit/user_alloc.c
+@@ -13,6 +13,7 @@
+ #include <kunit/test.h>
+ #include <linux/kthread.h>
+ #include <linux/mm.h>
++#include <linux/sched/mm.h>
+ #include <linux/sched/signal.h>
+ 
+ struct kunit_vm_mmap_resource {
+-- 
+2.43.0
+

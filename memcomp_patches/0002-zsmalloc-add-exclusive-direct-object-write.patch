@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sun, 20 Dec 2026 16:25:37 +0800
+Subject: [PATCH 02/17] zsmalloc: add exclusive direct object write
+
+---
+ include/linux/zsmalloc.h |  3 ++
+ mm/zsmalloc.c            | 62 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 65 insertions(+)
+
+diff --git a/include/linux/zsmalloc.h b/include/linux/zsmalloc.h
+index 2a430e713ce513242ce12da2def0bed5038e34bf..960f40e0889d9e4d6ec03c101d0144bea31ace2b 100644
+--- a/include/linux/zsmalloc.h
++++ b/include/linux/zsmalloc.h
+@@ -56,4 +56,7 @@ unsigned long zs_get_total_pages(struct zs_pool *pool);
+ unsigned long zs_compact(struct zs_pool *pool);
+ 
+ void zs_pool_stats(struct zs_pool *pool, struct zs_pool_stats *stats);
++
++void zs_obj_write(struct zs_pool *pool, unsigned long handle,
++		  const void *handle_mem, size_t mem_len);
+ #endif
+diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
+index 966f7d1370e6e477da4cf41f72cb87637f51421d..e8800acc06edaccdda77604348241d962aeb3256 100644
+--- a/mm/zsmalloc.c
++++ b/mm/zsmalloc.c
+@@ -1322,6 +1322,68 @@ void zs_unmap_object(struct zs_pool *pool, unsigned long handle)
+ }
+ EXPORT_SYMBOL_GPL(zs_unmap_object);
+ 
++/**
++ * zs_obj_write - write data directly into an allocated object
++ * @pool: pool the object belongs to
++ * @handle: handle returned by zs_malloc()
++ * @handle_mem: source buffer
++ * @mem_len: number of bytes to write
++ *
++ * This avoids the per-CPU mapping buffer used by zs_map_object() for
++ * objects that span two pages. The caller must have exclusive access
++ * to the object for the duration of the call.
++ */
++void zs_obj_write(struct zs_pool *pool, unsigned long handle,
++		  const void *handle_mem, size_t mem_len)
++{
++	struct zspage *zspage;
++	struct page *page;
++	unsigned long obj, off;
++	unsigned int obj_idx;
++	struct size_class *class;
++	void *dst;
++	size_t first;
++
++	spin_lock(&pool->lock);
++	obj = handle_to_obj(handle);
++	obj_to_location(obj, &page, &obj_idx);
++	zspage = get_zspage(page);
++
++	migrate_read_lock(zspage);
++	spin_unlock(&pool->lock);
++
++	class = zspage_class(pool, zspage);
++	off = (class->size * obj_idx) & ~PAGE_MASK;
++
++	if (ZsHugePage(zspage) || off + class->size <= PAGE_SIZE) {
++		if (!ZsHugePage(zspage))
++			off += ZS_HANDLE_SIZE;
++		dst = kmap_local_page(page);
++		memcpy(dst + off, handle_mem, mem_len);
++		kunmap_local(dst);
++		goto out;
++	}
++
++	off += ZS_HANDLE_SIZE;
++	first = min_t(size_t, mem_len, PAGE_SIZE - off);
++
++	dst = kmap_local_page(page);
++	memcpy(dst + off, handle_mem, first);
++	kunmap_local(dst);
++
++	if (first == mem_len)
++		goto out;
++
++	page = get_next_page(page);
++	BUG_ON(!page);
++	dst = kmap_local_page(page);
++	memcpy(dst, handle_mem + first, mem_len - first);
++	kunmap_local(dst);
++
++out:
++	migrate_read_unlock(zspage);
++}
++
+ /**
+  * zs_huge_class_size() - Returns the size (in bytes) of the first huge
+  *                        zsmalloc &size_class.
+-- 
+2.43.0
+
