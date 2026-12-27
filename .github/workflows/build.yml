@@ -2274,6 +2274,39 @@ jobs:
           echo "已注入 tweaks 模块：$(du -sh "$ANYKERNEL3/tweaks-module" | cut -f1)"
           tail -5 "$ANYKERNEL3/anykernel.sh"
 
+      - name: 打包 memcomp 单包（boot.img + vendor_boot.img，重打包自原厂镜像）
+        # 核心：把 memcomp Image 塞进原厂 boot.img，并删除原厂 vendor_boot 的 zram/zsmalloc.ko，
+        # 两个镜像一起打进 AnyKernel3，刷一次同时更新 boot + vendor_boot 分区。
+        # 双保险：内核侧短路弃载 + vendor_boot 物理删 .ko + cmdline module_blacklist。
+        if: inputs.use_memcomp == true
+        env:
+          BASE_IMG_URL: https://github.com/xyf1310440474-jpg/houji-public-build/releases/download/memcomp-base-images
+        run: |
+          set -euo pipefail
+          IMG="$GITHUB_WORKSPACE/Image"
+          [ -f "$IMG" ] || { echo "::error::Image 不存在，无法打包"; exit 1; }
+          WORK=$(mktemp -d)
+          echo "下载原厂 stock boot.img / vendor_boot.img ..."
+          curl -fL --retry 5 --retry-delay 3 -o "$WORK/stock_boot.img" "$BASE_IMG_URL/stock_boot.img"
+          curl -fL --retry 5 --retry-delay 3 -o "$WORK/stock_vendor_boot.img" "$BASE_IMG_URL/vendor_boot.img"
+          echo "stock 镜像校验:"; sha256sum "$WORK/stock_boot.img" "$WORK/stock_vendor_boot.img"
+          for f in "$WORK/stock_boot.img" "$WORK/stock_vendor_boot.img"; do
+            sz=$(wc -c < "$f"); [ "$sz" = "100663296" ] || { echo "::error::$f 大小异常: $sz"; exit 1; }
+          done
+          echo "=== boot-repack: 原厂 boot + memcomp Image + module_blacklist ==="
+          python3 scripts/memcomp_pack/boot_tool.py boot-repack \
+            --src "$WORK/stock_boot.img" --kernel "$IMG" \
+            --cmdline "module_blacklist=zram,zsmalloc" --out "$ANYKERNEL3/boot.img"
+          echo "=== vendor-repack: 原厂 vendor_boot 删 zram/zsmalloc.ko ==="
+          python3 scripts/memcomp_pack/boot_tool.py vendor-repack \
+            --src "$WORK/stock_vendor_boot.img" --out "$ANYKERNEL3/vendor_boot.img"
+          echo "=== anykernel.sh 改为 flash_generic boot + vendor_boot ==="
+          python3 scripts/memcomp_pack/patch_anykernel.py "$ANYKERNEL3/anykernel.sh"
+          ls -l "$ANYKERNEL3/boot.img" "$ANYKERNEL3/vendor_boot.img"
+          grep -nE 'flash_generic (boot|vendor_boot)' "$ANYKERNEL3/anykernel.sh"
+          rm -rf "$WORK"
+          echo "[+] memcomp 单包打包完成（boot.img + vendor_boot.img 一次刷）"
+
       - name: 创建 AnyKernel3 压缩包
         if: inputs.artifact_upload_mode == '上传全部'
         run: |
