@@ -2300,6 +2300,8 @@ jobs:
           echo "=== vendor-repack: 原厂 vendor_boot 删 zram/zsmalloc.ko ==="
           python3 scripts/memcomp_pack/boot_tool.py vendor-repack \
             --src "$WORK/stock_vendor_boot.img" --out "$ANYKERNEL3/vendor_boot.img"
+          # boot_tool 的临时解包目录 lz4tmp 在 --out 同级，用完删掉（否则打进刷机包，200MB+）
+          rm -rf "$ANYKERNEL3/lz4tmp"
           echo "=== anykernel.sh 改为 flash_generic boot + vendor_boot ==="
           python3 scripts/memcomp_pack/patch_anykernel.py "$ANYKERNEL3/anykernel.sh"
           ls -l "$ANYKERNEL3/boot.img" "$ANYKERNEL3/vendor_boot.img"
@@ -2333,7 +2335,7 @@ jobs:
           cd "$ANYKERNEL3"
           ZIP="$GITHUB_WORKSPACE/${AK3_NAME}.zip"
           rm -f "$ZIP"
-          zip -q -r -9 "$ZIP" ./*
+          zip -q -r -9 "$ZIP" ./* -x 'lz4tmp/*'
           ls -lh "$ZIP"
           bash "$GITHUB_WORKSPACE/scripts/memcomp_pack/upload_release.sh" "$ZIP" memcomp-experimental
 
