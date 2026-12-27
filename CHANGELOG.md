@@ -2,6 +2,14 @@
 
 本文件记录 houji-bore-kernel 的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased] — 2026-12-27（模块 v1.15.2：GPU 守护感知系统 thermal_pwrlevel）
+
+### Fixed（修复）
+- GPU 守护/状态把系统 kgsl `thermal_pwrlevel` 纳入 ceiling：系统热控压档时守护不再误以为高频地板生效（此前 3 档降压表下系统封顶 520MHz，守护日志仍报 700MHz）；`gpu.ceiling`、`tweaks status` 温控段和 WebUI 温控提示同步显示该上限。
+
+### Changed（变更）
+- 模块 v1.15.1 → v1.15.2（versionCode 11502）。
+
 ## [Unreleased] — 2026-12-27（模块 v1.15.1：memcomp 压缩比/压缩算法显示 + 隐藏失效 zram 项）
 
 ### Added（新增）

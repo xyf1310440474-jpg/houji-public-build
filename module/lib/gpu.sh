@@ -238,6 +238,15 @@ EOF
 gpu_ceiling() {
     _GC=""
     [ -r "$STATE/thermal_ceiling" ] && IFS= read -r _GC < "$STATE/thermal_ceiling" 2>/dev/null
+    # 系统热管理也会压 GPU 上限：kgsl thermal_pwrlevel > 0 时表示当前封顶档位
+    # （0=最高性能档，数值越大频率越低）。系统压得比本模块更狠时以系统为准，
+    # 否则守护以为 700MHz 地板生效了，实际被系统热控压在 520MHz 却不知道。
+    _tp=""; _readf "$K/thermal_pwrlevel"; _tp=$_RF
+    if is_num "$_tp" && [ "$_tp" -gt 0 ]; then
+        if ! is_num "$_GC" || [ "$_tp" -gt "$_GC" ]; then
+            _GC=$_tp
+        fi
+    fi
     return 0
 }
 
@@ -437,9 +446,8 @@ gpu_hold() {  # 只读校验，被系统改回去才重写
     _readf "$STATE/gpu_floor_lv"; _want=$_RF
     is_num "$_want" || return 0
 
-    # 温控下调时不抢回高频：以 ceiling 为准
-    _c=""
-    _readf "$STATE/thermal_ceiling"; _c=$_RF
+    # 温控下调时不抢回高频：以 ceiling 为准（含系统 kgsl thermal_pwrlevel）
+    gpu_ceiling; _c=$_GC
     if is_num "$_c" && [ "$_want" -lt "$_c" ]; then
         _want=$_c
         echo "$_want" > "$STATE/gpu_floor_lv" 2>/dev/null

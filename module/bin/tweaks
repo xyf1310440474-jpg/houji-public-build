@@ -510,7 +510,7 @@ EOF
     fi
 
     _flv=""; _readf "$STATE/gpu_floor_lv"; _flv=$_RF
-    _ceil=""; _readf "$STATE/thermal_ceiling"; _ceil=$_RF
+    gpu_ceiling; _ceil=$_GC
     gpu_max_mhz 2>/dev/null;    _maxmhz=$_GMHZ
     gpu_auto_floor_mhz 2>/dev/null; _autof=$_GAUTO
     gpu_avail_node 2>/dev/null; _avnode=$_GAN
