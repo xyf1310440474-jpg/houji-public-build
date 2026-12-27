@@ -1484,17 +1484,18 @@ jobs:
             patch -p1 -F3 --forward --no-backup-if-mismatch < "$pf" > /tmp/mcp_out 2>&1
             rc=$?
             tail -3 /tmp/mcp_out || true
-            # patch 返回码：0=成功；1=有 hunk 失败(会生成.rej)；>1=严重错误
-            if [ "$rc" -gt 1 ]; then
-              echo "::error::补丁应用严重错误($rc): $(basename "$pf")"; cat /tmp/mcp_out; exit 1
+            # patch 返回码：0=全部 hunk 成功(含 fuzz/offset)；1=有 hunk 失败(生成.rej)；>1=严重错误
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::补丁未全部成功(rc=$rc): $(basename "$pf")"; cat /tmp/mcp_out; exit 1
             fi
           done
-          if find "$COMMON" -type f \( -name '*.rej' -o -name '*.orig' \) -print -quit | grep -q .; then
-            echo "::error::补丁应用残留 rej/orig 文件（存在真冲突，禁止继续）"
-            find "$COMMON" -type f \( -name '*.rej' -o -name '*.orig' \) -print
+          # 只检测 .rej（真冲突标志；.orig 是上一步 SUSFS 等留下的备份，与本次无关，不能误杀）
+          if find "$COMMON" -type f -name '*.rej' -print -quit | grep -q .; then
+            echo "::error::补丁应用残留 .rej 文件（存在真冲突，禁止继续）"
+            find "$COMMON" -type f -name '*.rej' -print
             exit 1
           fi
-          echo "[+] 17 补丁 apply 完成，无 .rej/.orig"
+          echo "[+] 17 补丁全部 apply 成功（无 .rej）"
 
           # ---- 2. 配置 gki_defconfig（对齐参考 configure_memcomp.sh）----
           CFG="$COMMON/arch/arm64/configs/gki_defconfig"
