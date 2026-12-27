@@ -114,7 +114,11 @@ cmd_apply() {
     else
         echo "[5/8] 性能调优已关闭"
     fi
-    echo "[6/8] ZRAM 算法（内核编译期决定，只读）：$(zram_current 2>/dev/null || echo 未知)"
+    if memcomp_available 2>/dev/null; then
+        echo "[6/8] 内存压缩：memcomp（压缩器 $(memcomp_current 2>/dev/null || echo 未知)，ZRAM 未启用）"
+    else
+        echo "[6/8] ZRAM 算法（内核编译期决定，只读）：$(zram_current 2>/dev/null || echo 未知)"
+    fi
     if [ "$(cfg MEMCOMP_COMPRESSOR default)" != default ]; then
         echo "[7/8] memcomp 压缩器 $(cfg MEMCOMP_COMPRESSOR default)"; memcomp_switch "$(cfg MEMCOMP_COMPRESSOR default)" || echo "  ! memcomp 切换失败，见 log"
     else

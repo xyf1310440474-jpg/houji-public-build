@@ -2,7 +2,7 @@
 
 本文件记录 houji-bore-kernel 的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased] — 2026-12-27（模块 v1.15.0：memcomp 压缩比/压缩算法显示）
+## [Unreleased] — 2026-12-27（模块 v1.15.1：memcomp 压缩比/压缩算法显示 + 隐藏失效 zram 项）
 
 ### Added（新增）
 - WebUI「系统状态」在 memcomp 内核下显示 `memcomp 压缩比`（stat 前两列 原页/压缩后 比值），原先固定显示 `zram 压缩比 --`。
@@ -11,7 +11,9 @@
 
 ### Changed（变更）
 - 后端 `tweaks json` 的 `memcomp` 对象新增 `ratio` 字段。
-- 模块 v1.14.0 → v1.15.0（versionCode 11500）。
+- memcomp 内核下隐藏「ZRAM 自动回写」开关行（zram 不存在时该守护本来就不会启动，开关是空转的）；「系统调优」说明文案的「zram 换页策略」改为「内存换页策略」。
+- `tweaks apply` 的 [6/8] 在 memcomp 内核下改报 memcomp 压缩器（原显示 ZRAM 算法：未知）。
+- 模块 v1.14.0 → v1.15.1（versionCode 11501）。
 
 ## [Unreleased] — 2026-12-14（模块 v1.12.0：R4 + ZRAM LZ4KD 设置）
 

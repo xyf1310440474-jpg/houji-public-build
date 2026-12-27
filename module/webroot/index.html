@@ -331,7 +331,7 @@ pre{
   <div class="cardhead">
     <div>
       <h2>系统调优<span class="pill">UFS / 内存 / TCP</span></h2>
-      <p class="dim small">块层队列、预读、zram 换页策略、TCP 拥塞控制。一次性写入，不改频率也不改调度器。</p>
+      <p class="dim small">块层队列、预读、内存换页策略、TCP 拥塞控制。一次性写入，不改频率也不改调度器。</p>
     </div>
     <label class="sw"><input type="checkbox" id="sw-perf" data-feature="perf"><i></i></label>
   </div>
@@ -340,7 +340,7 @@ pre{
     <span class="dim small" id="zram-algo-cur" style="font-size:15px">--</span>
     <span class="dim small" id="zram-hint">由内核编译期决定，运行时不可切换</span>
   </div>
-  <div class="row" style="margin-top:8px;flex-wrap:wrap">
+  <div class="row" id="zramwb-row" style="margin-top:8px;flex-wrap:wrap">
     <label class="dim small" style="min-width:96px">ZRAM 自动回写</label>
     <label class="sw"><input type="checkbox" id="sw-zramwb" data-feature="zramwb"><i></i></label>
     <span class="dim small">熄屏+内存紧张时自动回写冷页，日限额4GiB</span>
@@ -1018,6 +1018,8 @@ function render(d) {
   }
   var zramwbSw = $('#sw-zramwb');
   if (zramwbSw) setSwitch('#sw-zramwb', d.cfg && d.cfg.zramwb === 1);
+  var zramwbRow = $('#zramwb-row');
+  if (zramwbRow) zramwbRow.style.display = mcOn ? 'none' : '';
   renderPerf(d);
 }
 
