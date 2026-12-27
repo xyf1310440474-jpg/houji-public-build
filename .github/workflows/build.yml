@@ -1472,24 +1472,29 @@ jobs:
           COMMON="$KERNEL_ROOT/common"
           echo "==== memcomp 集成（参考 devil966 17 补丁方案）===="
 
-          # ---- 1. 按文件名序 apply 17 个补丁（git apply，失败即中断，不静默）----
+          # ---- 1. 按文件名序 apply 17 个补丁 ----
+          # 注意：本构建链 memcomp 在 SUSFS 之后应用，SUSFS 已改过 mm/memory.c 与 fs/proc/task_mmu.c
+          # 的 include 区，故用 patch -F3（允许 fuzz 3，本地实测 memory.c include 需 fuzz 2 才能过）；
+          # git apply 严格模式不接受 fuzz，会误报失败。真冲突会留 .rej，下面统一检测并 fail（不静默）。
           mapfile -t patches < <(find "$MC" -maxdepth 1 -type f -name '*.patch' | sort)
           echo "待 apply 补丁数: ${#patches[@]}"
+          cd "$COMMON"
           for pf in "${patches[@]}"; do
             echo "Applying $(basename "$pf")"
-            if ! git -C "$COMMON" apply --check "$pf" 2>/tmp/mcp_err; then
-              echo "::error::补丁无法干净 apply: $(basename "$pf")"
-              cat /tmp/mcp_err
-              exit 1
+            patch -p1 -F3 --forward --no-backup-if-mismatch < "$pf" > /tmp/mcp_out 2>&1
+            rc=$?
+            tail -3 /tmp/mcp_out || true
+            # patch 返回码：0=成功；1=有 hunk 失败(会生成.rej)；>1=严重错误
+            if [ "$rc" -gt 1 ]; then
+              echo "::error::补丁应用严重错误($rc): $(basename "$pf")"; cat /tmp/mcp_out; exit 1
             fi
-            git -C "$COMMON" apply "$pf"
           done
           if find "$COMMON" -type f \( -name '*.rej' -o -name '*.orig' \) -print -quit | grep -q .; then
-            echo "::error::补丁应用残留 rej/orig 文件"
+            echo "::error::补丁应用残留 rej/orig 文件（存在真冲突，禁止继续）"
             find "$COMMON" -type f \( -name '*.rej' -o -name '*.orig' \) -print
             exit 1
           fi
-          echo "[+] 17 补丁全部干净 apply"
+          echo "[+] 17 补丁 apply 完成，无 .rej/.orig"
 
           # ---- 2. 配置 gki_defconfig（对齐参考 configure_memcomp.sh）----
           CFG="$COMMON/arch/arm64/configs/gki_defconfig"
