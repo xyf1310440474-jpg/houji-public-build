@@ -2322,6 +2322,21 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/AnyKernel3-package"
           cp -a "$ANYKERNEL3/." "$GITHUB_WORKSPACE/AnyKernel3-package/"
 
+      - name: 生成压缩包并上传 Release（memcomp 直链，~60MB 免登录）
+        # 96MB 的分区镜像大部分是 0 padding，zip -9 压缩后 ~60MB（不压是 200MB+）。
+        # 传到固定 tag 的 Release，给免登录永久直链。
+        if: inputs.use_memcomp == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$ANYKERNEL3"
+          ZIP="$GITHUB_WORKSPACE/${AK3_NAME}.zip"
+          rm -f "$ZIP"
+          zip -q -r -9 "$ZIP" ./*
+          ls -lh "$ZIP"
+          bash "$GITHUB_WORKSPACE/scripts/memcomp_pack/upload_release.sh" "$ZIP" memcomp-experimental
+
       - name: 构建 Boot 镜像 (Android 12)
         if: inputs.android_version == 'android12'
         working-directory: bootimgs
