@@ -53,6 +53,16 @@ info_zram() {
     printf '  %-20s = %s\n' zram_algorithm "$_NG"
 }
 
+info_memcomp() {
+    [ -r "$MC_ROOT/stat" ] || return 0
+    _mc_s=$(cat "$MC_ROOT/stat" 2>/dev/null)
+    _mc_c=$(memcomp_current 2>/dev/null) || _mc_c="?"
+    # stat 前两列 = 存下的原页字节 / 压缩后字节；awk double 算比，避免 32 位整数溢出
+    _mc_r=$(awk '{ printf "%d", ($2 > 0 ? $1 / $2 : 0); exit }' "$MC_ROOT/stat" 2>/dev/null)
+    printf '  %-20s = %s (%sx)\n' memcomp "$_mc_s" "${_mc_r:-?}"
+    printf '  %-20s = %s\n' memcomp_compressor "$_mc_c"
+}
+
 info_status() {
     echo "=== houji-bore tweaks ${MODULE_VER:-?} ==="
     echo "时间   : $(date '+%Y-%m-%d %H:%M:%S')"
@@ -69,6 +79,7 @@ info_status() {
     thermal_status 2>/dev/null
     echo
     info_zram
+    info_memcomp
     echo
     info_config_check
 }

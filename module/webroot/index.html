@@ -336,7 +336,7 @@ pre{
     <label class="sw"><input type="checkbox" id="sw-perf" data-feature="perf"><i></i></label>
   </div>
   <div class="row" style="margin-top:10px;flex-wrap:wrap">
-    <label class="dim small" style="min-width:96px">ZRAM 算法</label>
+    <label class="dim small" id="zram-algo-label" style="min-width:96px">ZRAM 算法</label>
     <span class="dim small" id="zram-algo-cur" style="font-size:15px">--</span>
     <span class="dim small" id="zram-hint">由内核编译期决定，运行时不可切换</span>
   </div>
@@ -995,9 +995,12 @@ function render(d) {
   if (document.activeElement !== relEl) relEl.value = d.cfg.susfs_release || '';
   if (document.activeElement !== verEl) verEl.value = d.cfg.susfs_version || '';
 
-  /* 系统状态 */
+  /* 系统状态：有 memcomp（替代 zram）时压缩比/压缩算法改读 memcomp */
+  var mc = d.memcomp || {};
+  var mcOn = mc.available === 1;
+  var cmpRatio = mcOn ? (mc.ratio || 0) : (d.zram && d.zram.ratio ? d.zram.ratio : 0);
   fill('#sys-metrics', [
-    metric('zram 压缩比', d.zram.ratio ? d.zram.ratio + 'x' : '--'),
+    metric(mcOn ? 'memcomp 压缩比' : 'zram 压缩比', cmpRatio ? cmpRatio + 'x' : '--'),
     metric('GPU 守护', d.gpu.gpu_daemon === 1 ? '运行' : '停止', d.gpu.gpu_daemon === 1 ? 'var(--ok)' : 'var(--dim)'),
     metric('温控守护', d.gpu.thermal_daemon === 1 ? '运行' : '停止', d.gpu.thermal_daemon === 1 ? 'var(--ok)' : 'var(--dim)')
   ]);
@@ -1005,7 +1008,13 @@ function render(d) {
   /* 系统调优 */
   var zaCurEl = $('#zram-algo-cur');
   if (zaCurEl) {
-    zaCurEl.textContent = (d.zram && d.zram.algo) ? d.zram.algo : '--';
+    zaCurEl.textContent = mcOn ? (mc.algo || '--') : ((d.zram && d.zram.algo) ? d.zram.algo : '--');
+  }
+  var zaLblEl = $('#zram-algo-label');
+  if (zaLblEl) zaLblEl.textContent = mcOn ? '压缩算法' : 'ZRAM 算法';
+  var zaHintEl = $('#zram-hint');
+  if (zaHintEl) {
+    zaHintEl.textContent = mcOn ? 'memcomp 内存压缩器（内核实时）' : '由内核编译期决定，运行时不可切换';
   }
   var zramwbSw = $('#sw-zramwb');
   if (zramwbSw) setSwitch('#sw-zramwb', d.cfg && d.cfg.zramwb === 1);

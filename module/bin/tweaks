@@ -646,16 +646,20 @@ EOF
     printf '"thermal":{"temp":%s,"limit":%s,"ceiling":%s},' "$_j_temp" "$_j_tlimit" "$_j_ceil"
     printf '"freq":{"enable":%s,"profile":%s,"cpuset":%s,"target_loads":%s,"daemon":%s,"p7_max":%s},' \
         "$_j_freq" "$_j_freqprof" "$_j_freqcs" "$_j_ftl" "$_nd" "$_j_nmax7"
-    # memcomp 状态（available/algo/stat 摘要），供 WebUI memcomp 卡片
+    # memcomp 状态（available/algo/stat 摘要 + 压缩比），供 WebUI 显示
+    _mcr=null
     if memcomp_available 2>/dev/null; then
         _j_mc_avail=1
         _jq "$(memcomp_current 2>/dev/null)"; _j_mc_algo=$JV
         _jq "$(memcomp_stat 2>/dev/null | tr '\n' ' ')"; _j_mc_stat=$JV
+        # stat 前两列 = 存下的原页字节 / 压缩后字节，和 zram orig/compr 同口径算整数比
+        _mcr=$(awk '{ printf "%d", ($2 > 0 ? $1 / $2 : 0); exit }' "$MC_ROOT/stat" 2>/dev/null)
+        is_num "$_mcr" || _mcr=null
     else
         _j_mc_avail=0; _j_mc_algo='""'; _j_mc_stat='""'
     fi
-    printf '"zram":{"ratio":%s,"algo":%s},"memcomp":{"available":%s,"algo":%s,"stat":%s},' \
-        "$_j_zr" "$_j_zalgo" "$_j_mc_avail" "$_j_mc_algo" "$_j_mc_stat"
+    printf '"zram":{"ratio":%s,"algo":%s},"memcomp":{"available":%s,"algo":%s,"stat":%s,"ratio":%s},' \
+        "$_j_zr" "$_j_zalgo" "$_j_mc_avail" "$_j_mc_algo" "$_j_mc_stat" "$_mcr"
     printf '"perf":{"ok":%s,"total":%s,"nodes":%s,"sched":%s,"readahead":%s,"cc":%s,"disk":%s},' \
         "$_j_aok" "$_j_atot" "$_pnodes" "$_j_ioq" "$_j_ra" "$_j_cc" "$_j_dk"
     printf '"conf":%s}\n' "$_j_conf"
