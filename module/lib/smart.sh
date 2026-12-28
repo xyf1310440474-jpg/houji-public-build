@@ -176,7 +176,7 @@ _aether_bind() {
     _bound=0
     for _td in /proc/$_pid/task/*; do
         _tid=${_td##*/}
-        read -r _comm < "$_td/comm" 2>/dev/null
+        { read -r _comm < "$_td/comm"; } 2>/dev/null || continue
         _best_prio=-1; _best_cpus=""
         while IFS= read -r _r; do
             [ -z "$_r" ] && continue

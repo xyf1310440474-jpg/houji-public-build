@@ -2,6 +2,14 @@
 
 本文件记录 houji-bore-kernel 的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased] — 2026-12-28（模块 v1.15.3：smart 守护不再刷 /proc 读失败日志）
+
+### Fixed（修复）
+- smart 守护绑核时 `/proc/<pid>/task/<tid>/comm` 刚好消失会刷 `can't open ... No such file or directory` 日志（单文件攒到 7.3MB / 9.5 万行）；改用 `{ read ...; } 2>/dev/null || continue` 包一层，把 shell 自己的重定向报错也压掉。
+
+### Changed（变更）
+- 模块 v1.15.2 → v1.15.3（versionCode 11503）。
+
 ## [Unreleased] — 2026-12-27（模块 v1.15.2：GPU 守护感知系统 thermal_pwrlevel）
 
 ### Fixed（修复）
