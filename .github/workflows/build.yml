@@ -1974,6 +1974,32 @@ jobs:
             fi
           fi
 
+          # ===== Sakura 清单里适配的开关（不含 BBR / NoMount / BBG）=====
+          # NTFS3（含 LZX/XPRESS 解压）、CAKE/PIE qdisc、IPSet 全家桶 + netfilter 联动、TTL/HL
+          set_cfg() {
+            if grep -q "^$1=" "$DEFCONFIG"; then
+              sed -i "s|^$1=.*|$1=$2|g" "$DEFCONFIG"
+            elif grep -q "^# $1 is not set" "$DEFCONFIG"; then
+              sed -i "s|^# $1 is not set|$1=$2|g" "$DEFCONFIG"
+            else
+              echo "$1=$2" >> "$DEFCONFIG"
+            fi
+          }
+          for cfg in NTFS3_FS NTFS3_LZX_XPRESS NTFS3_FS_POSIX_ACL \
+            NET_SCH_CAKE NET_SCH_PIE NET_ACT_CONNMARK \
+            IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
+            IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP \
+            IP_SET_HASH_IPPORTNET IP_SET_HASH_IPMAC IP_SET_HASH_MAC \
+            IP_SET_HASH_NETPORTNET IP_SET_HASH_NET IP_SET_HASH_NETNET \
+            IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET \
+            NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_SET NETFILTER_XT_TARGET_LOG \
+            NETFILTER_XT_MATCH_RECENT IP6_NF_NAT IP6_NF_TARGET_MASQUERADE \
+            IP_NF_TARGET_TTL IP6_NF_TARGET_HL IP6_NF_MATCH_HL; do
+            set_cfg "CONFIG_$cfg" y
+          done
+          set_cfg CONFIG_IP_SET_MAX 65534
+          echo "[+] 开关类配置已写入（NTFS3 / CAKE / PIE / IPSet / NAT / TTL-HL）"
+
           sed -i 's/check_defconfig//' ./common/build.config.gki
 
       - name: 添加 SUSFS 配置
