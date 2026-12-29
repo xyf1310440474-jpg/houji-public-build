@@ -9,8 +9,6 @@ and codec), verified byte-for-byte before sharing, and identical payloads
 reuse one zsmalloc handle whose lifetime is reference counted in
 memcomp_zs_free().  Expose /sys/kernel/mm/memcomp/sddc/{enabled,eligible,
 candidates,weak_filtered,promoted,aliases,delta_attempts,deltas,
-delta_bytes,splices,busy,proof_failures,slab_bytes,index_bytes}; delta and
-splice counters are groundwork for the next stage.  Default disabled.
 --- a/mm/memcomp.c
 +++ b/mm/memcomp.c
 @@ -25,6 +25,7 @@
@@ -167,7 +165,7 @@ splice counters are groundwork for the next stage.  Default disabled.
 +	bool equal = false;
 +
 +	if (!READ_ONCE(mc16_sddc_enabled) || !handle || !data ||
-+	    len == 0 || len >= PAGE_SIZE || codec > MC16_CODEC_LZ4)
++	    len == 0 || len >= PAGE_SIZE || codec > 1u)
 +		return handle;
 +
 +	atomic64_inc(&mc16_sddc_eligible);
@@ -351,7 +349,7 @@ splice counters are groundwork for the next stage.  Default disabled.
  static struct attribute *memcomp_attrs[] = {
  	&stat_attr.attr,
  	&compressor_attr.attr,
-@@ -7161,16 +7455,30 @@
+@@ -7161,16 +7455,33 @@
  };
  
  static const struct attribute_group memcomp_attr_group = {
@@ -378,8 +376,11 @@ splice counters are groundwork for the next stage.  Default disabled.
 +		return ret;
 +	}
 +	sddc_kobj = kobject_create_and_add("sddc", memcomp_kobj);
-+	if (sddc_kobj)
-+		sysfs_create_group(sddc_kobj, &mc16_sddc_attr_group);
++	if (sddc_kobj) {
++		ret = sysfs_create_group(sddc_kobj, &mc16_sddc_attr_group);
++		if (ret)
++			kobject_put(sddc_kobj);
++	}
 +	return 0;
  }
  subsys_initcall(memcomp_sysfs_init);
