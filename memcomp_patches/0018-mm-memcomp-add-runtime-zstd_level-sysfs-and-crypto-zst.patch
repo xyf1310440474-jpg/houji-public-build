@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eta <eta@local>
+Date: Tue, 29 Dec 2026 00:00:00 +0000
+Subject: [PATCH 18/18] mm/memcomp: add zstd_level sysfs (1..3) + crypto zstd encoder level
+
+---
+--- a/crypto/zstd.c
++++ b/crypto/zstd.c
+@@ -23,17 +23,20 @@
+ 	zstd_dctx *dctx;
+ 	void *cwksp;
+ 	void *dwksp;
++	int level;
+ };
+ 
+-static zstd_parameters zstd_params(void)
++static zstd_parameters zstd_params_level(int level)
+ {
+-	return zstd_get_params(ZSTD_DEF_LEVEL, 0);
++	if (level < 1 || level > 3)
++		level = ZSTD_DEF_LEVEL;
++	return zstd_get_params(level, 0);
+ }
+ 
+ static int zstd_comp_init(struct zstd_ctx *ctx)
+ {
+ 	int ret = 0;
+-	const zstd_parameters params = zstd_params();
++	const zstd_parameters params = zstd_params_level(ctx->level);
+ 	const size_t wksp_size = zstd_cctx_workspace_bound(&params.cParams);
+ 
+ 	ctx->cwksp = vzalloc(wksp_size);
+@@ -153,7 +156,7 @@
+ {
+ 	size_t out_len;
+ 	struct zstd_ctx *zctx = ctx;
+-	const zstd_parameters params = zstd_params();
++	const zstd_parameters params = zstd_params_level(zctx->level);
+ 
+ 	out_len = zstd_compress_cctx(zctx->cctx, dst, *dlen, src, slen, &params);
+ 	if (zstd_is_error(out_len))
+@@ -189,6 +192,12 @@
+ {
+ 	return __zstd_compress(src, slen, dst, dlen, ctx);
+ }
++
++void zstd_encoder_set_level(struct zstd_ctx *ctx, int level)
++{
++	if (ctx && level > 0)
++		WRITE_ONCE(ctx->level, level);
++}
+ #endif
+ 
+ static int zstd_compress(struct crypto_tfm *tfm, const u8 *src,
+--- a/include/crypto/internal/zstd-internal.h
++++ b/include/crypto/internal/zstd-internal.h
+@@ -8,6 +8,7 @@
+ void zstd_encoder_free(struct zstd_ctx *ctx);
+ int zstd_encoder_compress(struct zstd_ctx *ctx, const u8 *src,
+ 			  unsigned int slen, u8 *dst, unsigned int *dlen);
++void zstd_encoder_set_level(struct zstd_ctx *ctx, int level);
+ 
+ struct zstd_ctx *zstd_decoder_alloc(void);
+ void zstd_decoder_free(struct zstd_ctx *ctx);
+--- a/mm/memcomp.c
++++ b/mm/memcomp.c
+@@ -574,6 +574,8 @@
+ 
+ static char memcomp_compressor[MEMCOMP_COMPRESSOR_NAME_LEN] =
+ 	MEMCOMP_DEFAULT_COMPRESSOR;
++/* zstd 压缩等级（1..3，默认 3）；运行时可通过 /sys/kernel/mm/memcomp/zstd_level 调 */
++static int memcomp_zstd_level = 3;
+ static bool memcomp_codec_wait;
+ /* Serializes compressor selection and publication of compressor resources. */
+ static DEFINE_MUTEX(memcomp_select_lock);
+@@ -5106,6 +5108,7 @@
+ 				ctx->zstd = NULL;
+ 				break;
+ 			}
++			zstd_encoder_set_level(ctx->zstd, memcomp_zstd_level);
+ 			ctx->driver = "zstd-generic";
+ 		} else
+ #endif
+@@ -5436,6 +5439,35 @@
+ 	return len;
+ }
+ 
++static ssize_t zstd_level_show(struct kobject *kobj,
++			       struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%d\n", READ_ONCE(memcomp_zstd_level));
++}
++
++static ssize_t zstd_level_store(struct kobject *kobj,
++				struct kobj_attribute *attr,
++				const char *buf, size_t count)
++{
++	unsigned int i;
++	int level;
++
++	if (kstrtoint(buf, 0, &level) || level < 1 || level > 3)
++		return -EINVAL;
++	mutex_lock(&memcomp_select_lock);
++	WRITE_ONCE(memcomp_zstd_level, level);
++#if IS_BUILTIN(CONFIG_CRYPTO_ZSTD) && defined(CONFIG_MEMCOMP)
++	for (i = 0; i < memcomp_nr_comp_ctxs; i++) {
++		struct memcomp_reclaim_ctx *ctx = &memcomp_comp_ctxs[i];
++
++		if (ctx->zstd)
++			zstd_encoder_set_level(ctx->zstd, level);
++	}
++#endif
++	mutex_unlock(&memcomp_select_lock);
++	return count;
++}
++
+ static ssize_t boot_compressor_show(struct kobject *kobj,
+ 				    struct kobj_attribute *attr, char *buf)
+ {
+@@ -6893,6 +6925,7 @@
+ 
+ static struct kobj_attribute stat_attr = __ATTR_RO(stat);
+ static struct kobj_attribute compressor_attr = __ATTR_RO(compressor);
++static struct kobj_attribute zstd_level_attr = __ATTR_RW(zstd_level);
+ static struct kobj_attribute boot_compressor_attr = __ATTR_RW(boot_compressor);
+ static struct kobj_attribute async_enabled_attr = __ATTR_RW(async_enabled);
+ static struct kobj_attribute async_proactive_attr = __ATTR_RW(async_proactive);
+@@ -6929,6 +6962,7 @@
+ static struct attribute *memcomp_attrs[] = {
+ 	&stat_attr.attr,
+ 	&compressor_attr.attr,
++	&zstd_level_attr.attr,
+ 	&boot_compressor_attr.attr,
+ 	&async_enabled_attr.attr,
+ 	&async_proactive_attr.attr,
