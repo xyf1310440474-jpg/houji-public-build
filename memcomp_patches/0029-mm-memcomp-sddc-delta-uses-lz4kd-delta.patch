@@ -1,14 +1,21 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Eta <eta@local>
 Date: Wed, 30 Dec 2026 00:00:00 +0000
-Subject: [PATCH 29/30] mm/memcomp: SDDC delta 改用 LZ4KD delta 编解码（真 lz4kds）
+Subject: [PATCH 29/30] mm/memcomp: SDDC delta uses LZ4KD delta (true lz4kds)
 
 ---
-
 diff --git a/mm/memcomp.c b/mm/memcomp.c
 --- a/mm/memcomp.c
 +++ b/mm/memcomp.c
-@@ -1010,13 +1010,12 @@
+@@ -998,6 +998,7 @@
+ #define MC16_DELTA_MAGIC	0x4c434441u
+ #define MC16_DELTA_VERSION	1u
+ #define MC16_DELTA_CODEC	2u
++#define MC16_SDDC_MAX_CODEC	3u	/* lz4kd */
+ 
+ struct mc16_delta_header {
+ 	u64 base_handle;
+@@ -1010,13 +1011,12 @@
  };
  static_assert(sizeof(struct mc16_delta_header) == 24);
  
@@ -27,35 +34,35 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  			      unsigned int len);
  
  /*
-@@ -1192,7 +1191,8 @@
+@@ -1192,7 +1192,8 @@
  	bool equal = false;
  
  	if (!READ_ONCE(mc16_sddc_enabled) || !handle || !data ||
 -	    len == 0 || len >= PAGE_SIZE || codec > 1u)
 +	    len == 0 || len >= PAGE_SIZE ||
-+	    codec > MC16_CODEC_LZ4KD || codec == MC16_CODEC_DELTA)
++	    codec > MC16_SDDC_MAX_CODEC || codec == MC16_DELTA_CODEC)
  		return handle;
  
  	atomic64_inc(&mc16_sddc_eligible);
-@@ -1249,7 +1249,7 @@
+@@ -1249,7 +1250,7 @@
  
  			idx = th & (MC16_SDDC_SAMPLE_SIZE - 1);
  			hlist_for_each_entry(e, &mc16_sddc_head[idx], head_node) {
 -				if (e->codec > 1u || !e->handle)
-+				if (e->codec == MC16_CODEC_DELTA || !e->handle)
++				if (e->codec == MC16_DELTA_CODEC || !e->handle)
  					continue;
  				if (e->head_hash != th && e->tail_hash != tt)
  					continue;
-@@ -1261,7 +1261,7 @@
+@@ -1261,7 +1262,7 @@
  			if (!base) {
  				idx = tt & (MC16_SDDC_SAMPLE_SIZE - 1);
  				hlist_for_each_entry(e, &mc16_sddc_tail[idx], tail_node) {
 -					if (e->codec > 1u || !e->handle)
-+					if (e->codec == MC16_CODEC_DELTA || !e->handle)
++					if (e->codec == MC16_DELTA_CODEC || !e->handle)
  						continue;
  					if (e->head_hash != th && e->tail_hash != tt)
  						continue;
-@@ -1287,7 +1287,8 @@
+@@ -1287,7 +1288,8 @@
  
  		if (work) {
  			u8 *base_buf = work;
@@ -65,7 +72,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  			void *bsrc = zs_map_object(memcomp_pools[0],
  						   base_handle, ZS_MM_RO);
  			int dret = bsrc ? memcomp_decompress_payload(bsrc,
-@@ -1299,14 +1300,16 @@
+@@ -1299,14 +1301,16 @@
  
  			if (bsrc)
  				zs_unmap_object(memcomp_pools[0], base_handle);
@@ -88,7 +95,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  					if (!memcomp_payload_zs_malloc(pool,
  							dlen, &dh, allow_slow,
  							store)) {
-@@ -1354,6 +1357,7 @@
+@@ -1354,6 +1358,7 @@
  					atomic64_inc(&mc16_sddc_proof_failures);
  				}
  			}
@@ -96,7 +103,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  			kfree(work);
  
  			if (accepted) {
-@@ -1741,25 +1745,31 @@
+@@ -1741,25 +1746,31 @@
  /* Per-CPU scratch buffer for delta base reconstruction. */
  struct memcomp_delta_ctx {
  	local_lock_t lock;
@@ -141,7 +148,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		return -1;
  	memset(&hdr, 0, sizeof(hdr));
  	hdr.base_handle = base_handle;
-@@ -1768,203 +1778,35 @@
+@@ -1768,203 +1779,35 @@
  	hdr.magic = MC16_DELTA_MAGIC;
  	hdr.version = MC16_DELTA_VERSION;
  	hdr.hdr_size = sizeof(hdr);
@@ -367,7 +374,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  }
  
  static int mc16_delta_decode_payload(const void *src, unsigned int len,
-@@ -1982,7 +1824,8 @@
+@@ -1982,7 +1825,8 @@
  	    hdr.version != MC16_DELTA_VERSION ||
  	    hdr.hdr_size != sizeof(hdr) || !hdr.base_handle ||
  	    hdr.base_len == 0 || hdr.base_len > PAGE_SIZE ||
@@ -377,7 +384,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		return -EIO;
  
  	local_lock(&memcomp_delta_ctxs.lock);
-@@ -1995,8 +1838,17 @@
+@@ -1995,8 +1839,17 @@
  	ret = memcomp_decompress_payload(bsrc, hdr.base_len, ctx->page,
  					 hdr.base_codec);
  	zs_unmap_object(memcomp_pools[0], hdr.base_handle);
