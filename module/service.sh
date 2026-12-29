@@ -53,6 +53,10 @@ else
     logmain "freq profile=default（系统默认，不接管）"
 fi
 
+# memcomp 新开关（tiered / zstd_level / sddc / zms）按 config.conf 套用
+. "$MODDIR/lib/zram.sh"
+memcomp_apply_conf && logmain "memcomp 开关已按配置套用"
+
 # 智能调度增强守护（独立叠加层：线程绑核/甜点/日用分档/场景分类）
 # 默认关（ENABLE_SMART=0），需在 WebUI 或 tweaks feature smart 1 打开。
 # 独立于 freq 守护，不碰已验证的频率基线。

@@ -147,3 +147,24 @@ memcomp_zms_set() {
     log perf "memcomp: zms enabled -> $1"
     return 0
 }
+
+memcomp_sddc_set() {
+    case "${1:-}" in 0|1) ;; *) return 2 ;; esac
+    [ -w "$MC_ROOT/sddc/enabled" ] || return 2
+    printf '%s' "$1" > "$MC_ROOT/sddc/enabled" 2>/dev/null || return 1
+    _v=""; IFS= read -r _v < "$MC_ROOT/sddc/enabled" 2>/dev/null
+    [ "$_v" = "$1" ] || return 1
+    log perf "memcomp: sddc enabled -> $1"
+    return 0
+}
+
+# 开机/应用配置时按 config.conf 套用 memcomp 的新开关（缺省 1/2/1/1）
+memcomp_apply_conf() {
+    memcomp_available 2>/dev/null || return 0
+    memcomp_tiered_set "$(cfg MEMCOMP_TIERED 1)" 2>/dev/null || true
+    memcomp_zstd_level_set "$(cfg MEMCOMP_ZSTD_LEVEL 2)" 2>/dev/null || true
+    memcomp_sddc_set "$(cfg MEMCOMP_SDDC 1)" 2>/dev/null || true
+    _mz=$(cfg MEMCOMP_ZMS 1)
+    [ "$_mz" = default ] || memcomp_zms_set "$_mz" 2>/dev/null || true
+    return 0
+}

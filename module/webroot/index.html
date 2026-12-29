@@ -345,6 +345,11 @@ pre{
     <label class="sw"><input type="checkbox" id="sw-mc-tiered"><i></i></label>
     <span class="dim small">直接回收走 LZ4、后台走 ZSTD（tiered）</span>
   </div>
+  <div class="row" id="mc-sddc-row" style="margin-top:8px;flex-wrap:wrap;display:none">
+    <label class="dim small" style="min-width:96px">SDDC 去重/差分</label>
+    <label class="sw"><input type="checkbox" id="sw-mc-sddc"><i></i></label>
+    <span class="dim small">相同页去重 + 相似页差分（省内存、吃一点 CPU）</span>
+  </div>
   <div class="row" id="mc-zlevel-row" style="margin-top:8px;flex-wrap:wrap;display:none">
     <label class="dim small" style="min-width:96px">ZSTD 等级</label>
     <select id="mc-zstd-level" style="width:72px">
@@ -1050,6 +1055,11 @@ function render(d) {
   var mcTieredSw = $('#sw-mc-tiered');
   if (mcTieredRow) mcTieredRow.style.display = (mcOn && mc.tiered !== null && mc.tiered !== undefined) ? '' : 'none';
   if (mcTieredSw && mc.tiered !== null && mc.tiered !== undefined) setSwitch('#sw-mc-tiered', mc.tiered === 1);
+  var sddcKv0 = parseKv(mc.sddc);
+  var mcSddcRow = $('#mc-sddc-row');
+  var mcSddcSw = $('#sw-mc-sddc');
+  if (mcSddcRow) mcSddcRow.style.display = (sddcKv0 && sddcKv0.enabled !== undefined) ? '' : 'none';
+  if (mcSddcSw && sddcKv0 && sddcKv0.enabled !== undefined) setSwitch('#sw-mc-sddc', sddcKv0.enabled === 1);
   var mcZRow = $('#mc-zlevel-row');
   var mcZSel = $('#mc-zstd-level');
   if (mcZRow) mcZRow.style.display = (mcOn && mc.zstd_level !== null && mc.zstd_level !== undefined) ? '' : 'none';
@@ -1397,6 +1407,16 @@ function bindSwitch() {
     if (T.busy) return;
     T.busy = true;
     tk('memcomp tiered ' + (mcT.checked ? 1 : 0)).then(function (r) {
+      T.busy = false;
+      toast(lastLine(r.stdout) || lastLine(r.stderr) || '已切换');
+      refresh(true, true);
+    });
+  });
+  var mcSd = $('#sw-mc-sddc');
+  if (mcSd) mcSd.addEventListener('change', function () {
+    if (T.busy) return;
+    T.busy = true;
+    tk('memcomp sddc ' + (mcSd.checked ? 1 : 0)).then(function (r) {
       T.busy = false;
       toast(lastLine(r.stdout) || lastLine(r.stderr) || '已切换');
       refresh(true, true);

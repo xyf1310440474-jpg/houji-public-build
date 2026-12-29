@@ -2,6 +2,16 @@
 
 本文件记录 houji-bore-kernel 的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased] — 2026-12-30（模块 v1.16.1：memcomp 开关进模块并持久化 + SDDC 开关）
+
+### Added（新增）
+- WebUI 新增「SDDC 去重/差分」开关；CLI 新增 `tweaks memcomp sddc 0|1`
+- 配置项 `MEMCOMP_TIERED` / `MEMCOMP_ZSTD_LEVEL` / `MEMCOMP_SDDC` / `MEMCOMP_ZMS`：WebUI/CLI 切换会写入 config.conf
+- 开机（service.sh）和「应用全部配置」时自动按配置套用这四项，重启不再丢
+
+### Changed（变更）
+- 模块 v1.16.0 → v1.16.1（versionCode 11601）。
+
 ## [Unreleased] — 2026-12-30（模块 v1.16.0：memcomp 新特性 + ADIOS 选项）
 
 ### Added（新增）
