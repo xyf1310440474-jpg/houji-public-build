@@ -72,6 +72,9 @@ houji-bore tweaks ${MODULE_VER:-?}
   tweaks freq daemon           手动启动 freq 守护（一般不用）
   tweaks memcomp status      查看 memcomp 压缩池状态与当前压缩器
   tweaks memcomp set <lz4|zstd>  热切 memcomp 压缩器（失败回读校验）
+  tweaks memcomp tiered <0|1>    分层压缩（前台直接回收 LZ4 / 后台 ZSTD）
+  tweaks memcomp zstd_level <1-3> ZSTD 压缩等级
+  tweaks memcomp zms <0|1>       ZMS 冷页写回开关
   tweaks f2fs-gc              v1.3: 触发 f2fs 紧急 GC 30 秒后恢复（建议息屏时用）
   tweaks set <KEY> <VALUE>   改配置项（自动写入 config.conf）
   tweaks feature <名> <0|1>  单功能开关: susfs|bore|gpu|thermal|info|perf|memcomp|freq|targetloads（改配置并立即生效）

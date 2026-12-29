@@ -97,6 +97,14 @@ memcomp_status() {
     echo -n "池状态    : "
     memcomp_stat 2>/dev/null | tr '\n' ' ' || echo "?"
     echo ""
+    [ -r "$MC_ROOT/tiered" ] && echo "分层压缩  : $(memcomp_tiered_get 2>/dev/null)"
+    [ -r "$MC_ROOT/zstd_level" ] && echo "ZSTD 等级 : $(memcomp_zstd_level_get 2>/dev/null)"
+    if [ -r "$MC_ROOT/codec_stats" ]; then
+        echo "分算法统计:"
+        sed 's/^/  /' "$MC_ROOT/codec_stats" 2>/dev/null
+    fi
+    [ -r "$MC_ROOT/sddc/enabled" ] && echo "SDDC      : enabled=$(cat "$MC_ROOT/sddc/enabled" 2>/dev/null) aliases=$(cat "$MC_ROOT/sddc/aliases" 2>/dev/null) deltas=$(cat "$MC_ROOT/sddc/deltas" 2>/dev/null)"
+    [ -r "$MC_ROOT/zms/enabled" ] && echo "ZMS       : enabled=$(cat "$MC_ROOT/zms/enabled" 2>/dev/null) written_mb=$(cat "$MC_ROOT/zms/lifetime_written_mb" 2>/dev/null)"
 }
 
 # ---------- memcomp 扩展节点（tiered / zstd_level / zms）----------
