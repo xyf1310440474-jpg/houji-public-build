@@ -71,7 +71,7 @@ houji-bore tweaks ${MODULE_VER:-?}
   tweaks freq tl [game|restore]查看/手动写入/还原 target_loads 曲线（测试用）
   tweaks freq daemon           手动启动 freq 守护（一般不用）
   tweaks memcomp status      查看 memcomp 压缩池状态与当前压缩器
-  tweaks memcomp set <lz4|zstd>  热切 memcomp 压缩器（失败回读校验）
+  tweaks memcomp set <lz4|zstd|lz4kd>  热切 memcomp 压缩器（失败回读校验）
   tweaks memcomp tiered <0|1>    分层压缩（前台直接回收 LZ4 / 后台 ZSTD）
   tweaks memcomp zstd_level <1-3> ZSTD 压缩等级
   tweaks memcomp sddc <0|1>      SDDC 去重/差分开关
@@ -830,7 +830,7 @@ case "${1:-}" in
         case "${2:-}" in
             status)  memcomp_status ;;
             set)
-                [ -n "${3:-}" ] || { echo "用法: tweaks memcomp set default|lz4|zstd"; exit 1; }
+                [ -n "${3:-}" ] || { echo "用法: tweaks memcomp set default|lz4|zstd|lz4kd"; exit 1; }
                 if [ "$3" = default ]; then
                     conf_set MEMCOMP_COMPRESSOR default
                     echo "memcomp -> 不接管（压缩器保持当前值）"

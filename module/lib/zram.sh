@@ -69,8 +69,8 @@ memcomp_switch() {
     [ "$_mc_before" = "$_mc_target" ] && { log perf "memcomp: 已是 $_mc_target"; return 0; }
 
     case "$_mc_target" in
-        lz4|zstd) ;;
-        *) log perf "memcomp: 不支持的压缩器 $_mc_target（仅 lz4|zstd）"; return 2 ;;
+        lz4|zstd|lz4kd) ;;
+        *) log perf "memcomp: 不支持的压缩器 $_mc_target（仅 lz4|zstd|lz4kd）"; return 2 ;;
     esac
 
     log perf "memcomp: 切换 $_mc_before -> $_mc_target"
