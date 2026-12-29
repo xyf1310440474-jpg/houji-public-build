@@ -700,8 +700,9 @@ EOF
     else
         _j_mc_avail=0; _j_mc_algo='""'; _j_mc_stat='""'
     fi
-    printf '"zram":{"ratio":%s,"algo":%s},"memcomp":{"available":%s,"algo":%s,"stat":%s,"ratio":%s,"tiered":%s,"zstd_level":%s,"codec_stats":%s,"sddc":%s,"zms":%s},' \
-        "$_j_zr" "$_j_zalgo" "$_j_mc_avail" "$_j_mc_algo" "$_j_mc_stat" "$_mcr" "$_mc_tiered" "$_mc_zlevel" "$_mc_codec" "$_mc_sddc" "$_mc_zms"
+    _mc_zswap=$(cfg MEMCOMP_ZMS_SWAP_MB 512); is_num "$_mc_zswap" || _mc_zswap=0
+    printf '"zram":{"ratio":%s,"algo":%s},"memcomp":{"available":%s,"algo":%s,"stat":%s,"ratio":%s,"tiered":%s,"zstd_level":%s,"codec_stats":%s,"sddc":%s,"zms":%s,"zms_swap_mb":%s},' \
+        "$_j_zr" "$_j_zalgo" "$_j_mc_avail" "$_j_mc_algo" "$_j_mc_stat" "$_mcr" "$_mc_tiered" "$_mc_zlevel" "$_mc_codec" "$_mc_sddc" "$_mc_zms" "$_mc_zswap"
     printf '"perf":{"ok":%s,"total":%s,"nodes":%s,"sched":%s,"readahead":%s,"cc":%s,"disk":%s},' \
         "$_j_aok" "$_j_atot" "$_pnodes" "$_j_ioq" "$_j_ra" "$_j_cc" "$_j_dk"
     printf '"conf":%s}\n' "$_j_conf"
@@ -856,6 +857,14 @@ case "${1:-}" in
                 case "${3:-}" in
                     0|1) if memcomp_zms_set "$3"; then conf_set MEMCOMP_ZMS "$3"; echo "zms -> $3"; else echo "设置失败（内核无 zms 节点或写入被拒）"; fi ;;
                     *)   echo "用法: tweaks memcomp zms 0|1" ;;
+                esac ;;
+            zms_swap)
+                case "${3:-}" in
+                    ''|*[!0-9]*) echo "用法: tweaks memcomp zms_swap <MB>（0=不建）" ;;
+                    *)
+                        conf_set MEMCOMP_ZMS_SWAP_MB "$3"
+                        if [ "$3" -eq 0 ]; then memcomp_zms_swap_down; echo "zms swap -> 关闭（已 swapoff）"
+                        else if memcomp_zms_swap_up; then echo "zms swap -> ${3}MB 已挂上"; else echo "swapon 失败，见 perf.log"; fi; fi ;;
                 esac ;;
             *)       memcomp_status ;;
         esac

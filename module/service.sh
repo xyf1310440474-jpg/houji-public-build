@@ -56,6 +56,7 @@ fi
 # memcomp 新开关（tiered / zstd_level / sddc / zms）按 config.conf 套用
 . "$MODDIR/lib/zram.sh"
 memcomp_apply_conf && logmain "memcomp 开关已按配置套用"
+memcomp_zms_swap_up && logmain "memcomp: zms swapfile 就绪"
 
 # 智能调度增强守护（独立叠加层：线程绑核/甜点/日用分档/场景分类）
 # 默认关（ENABLE_SMART=0），需在 WebUI 或 tweaks feature smart 1 打开。

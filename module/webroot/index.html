@@ -362,6 +362,17 @@ pre{
     <label class="sw"><input type="checkbox" id="sw-mc-zms"><i></i></label>
     <span class="dim small">冷页写回闪存（需 swap 落点）</span>
   </div>
+  <div class="row" id="mc-zswap-row" style="margin-top:8px;flex-wrap:wrap;display:none">
+    <label class="dim small" style="min-width:96px">ZMS 回写缓冲</label>
+    <select id="mc-zms-swap" style="width:100px">
+      <option value="0">不建</option>
+      <option value="256">256 MB</option>
+      <option value="512">512 MB</option>
+      <option value="1024">1024 MB</option>
+      <option value="2048">2048 MB</option>
+    </select>
+    <span class="dim small">swapfile 大小（0=不建；开机自动 swapon）</span>
+  </div>
   <p class="hint" id="mc-stats-hint" style="display:none">—</p>
   <div class="row" id="zramwb-row" style="margin-top:8px;flex-wrap:wrap">
     <label class="dim small" style="min-width:96px">ZRAM 自动回写</label>
@@ -1069,6 +1080,15 @@ function render(d) {
   var mcZmsSw = $('#sw-mc-zms');
   if (mcZmsRow) mcZmsRow.style.display = (zmsKv && zmsKv.enabled !== undefined) ? '' : 'none';
   if (mcZmsSw && zmsKv && zmsKv.enabled !== undefined) setSwitch('#sw-mc-zms', zmsKv.enabled === 1);
+  var mcZSwapRow = $('#mc-zswap-row'), mcZSwapSel = $('#mc-zms-swap');
+  var zswapv = mc.zms_swap_mb;
+  if (mcZSwapRow) mcZSwapRow.style.display = (mcOn && zswapv !== undefined && zswapv !== null) ? '' : 'none';
+  if (mcZSwapSel && zswapv !== undefined && zswapv !== null && document.activeElement !== mcZSwapSel) {
+    var zfound = false;
+    for (var zi = 0; zi < mcZSwapSel.options.length; zi++) if (mcZSwapSel.options[zi].value === String(zswapv)) zfound = true;
+    if (!zfound) { var zo = document.createElement('option'); zo.value = String(zswapv); zo.textContent = zswapv + ' MB'; mcZSwapSel.appendChild(zo); }
+    mcZSwapSel.value = String(zswapv);
+  }
   var mcHint = $('#mc-stats-hint');
   if (mcHint) {
     var mparts = [];
@@ -1417,6 +1437,16 @@ function bindSwitch() {
     if (T.busy) return;
     T.busy = true;
     tk('memcomp sddc ' + (mcSd.checked ? 1 : 0)).then(function (r) {
+      T.busy = false;
+      toast(lastLine(r.stdout) || lastLine(r.stderr) || '已切换');
+      refresh(true, true);
+    });
+  });
+  var mcZSw = $('#mc-zms-swap');
+  if (mcZSw) mcZSw.addEventListener('change', function () {
+    if (T.busy) return;
+    T.busy = true;
+    tk('memcomp zms_swap ' + mcZSw.value).then(function (r) {
       T.busy = false;
       toast(lastLine(r.stdout) || lastLine(r.stderr) || '已切换');
       refresh(true, true);

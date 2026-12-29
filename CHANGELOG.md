@@ -2,6 +2,19 @@
 
 本文件记录 houji-bore-kernel 的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased] — 2026-12-30（模块 v1.16.2：ZMS 回写 swapfile 由模块托管）
+
+### Added（新增）
+- `MEMCOMP_ZMS_SWAP_MB`（默认 512，0=不建）：模块开机自动创建 swapfile + `mkswap` + `swapon`（路径 `/data/adb/houji-tweaks/swapfile`）
+- WebUI 新增「ZMS 回写缓冲」下拉（不建 / 256 / 512 / 1024 / 2048 MB）；CLI `tweaks memcomp zms_swap <MB>`
+- `tweaks json` 的 memcomp 增加 `zms_swap_mb`
+
+### Fixed（修复）
+- 新增的 swapfile 函数误用 `_f`（被 `log()` 覆盖成 "perf"）导致 swapfile 建到当前目录；改用 `_zmsf`
+
+### Changed（变更）
+- 模块 v1.16.1 → v1.16.2（versionCode 11602）。
+
 ## [Unreleased] — 2026-12-30（模块 v1.16.1：memcomp 开关进模块并持久化 + SDDC 开关）
 
 ### Added（新增）

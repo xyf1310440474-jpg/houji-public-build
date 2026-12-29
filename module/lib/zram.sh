@@ -168,3 +168,29 @@ memcomp_apply_conf() {
     [ "$_mz" = default ] || memcomp_zms_set "$_mz" 2>/dev/null || true
     return 0
 }
+
+# ---------- ZMS 回写缓冲：swapfile 由模块管（开机 swapon） ----------
+MEMCOMP_ZMS_SWAPFILE=${MEMCOMP_ZMS_SWAPFILE:-/data/adb/houji-tweaks/swapfile}
+
+memcomp_zms_swap_up() {
+    _mb=$(cfg MEMCOMP_ZMS_SWAP_MB 512); is_num "$_mb" || _mb=0
+    [ "$_mb" -gt 0 ] || { log perf "memcomp: zms swap 未配置（MEMCOMP_ZMS_SWAP_MB=0）"; return 0; }
+    _zmsf="$MEMCOMP_ZMS_SWAPFILE"
+    # 已挂上就直接返回
+    grep -q "$_zmsf" /proc/swaps 2>/dev/null && return 0
+    if [ ! -f "$_zmsf" ] || [ "$(stat -c %s "$_zmsf" 2>/dev/null || echo 0)" != "$((_mb * 1024 * 1024))" ]; then
+        log perf "memcomp: 创建 swapfile $_f (${_mb}MB)"
+        dd if=/dev/zero of="$_zmsf" bs=1M count="$_mb" 2>/dev/null || { log perf "memcomp: swapfile 创建失败"; return 1; }
+        chmod 600 "$_zmsf" 2>/dev/null
+        mkswap "$_zmsf" >/dev/null 2>&1 || { log perf "memcomp: mkswap 失败"; return 1; }
+    fi
+    swapon "$_zmsf" 2>/dev/null || { log perf "memcomp: swapon 失败"; return 1; }
+    log perf "memcomp: zms swapfile 已挂上 $_f (${_mb}MB)"
+    return 0
+}
+
+memcomp_zms_swap_down() {
+    _zmsf="$MEMCOMP_ZMS_SWAPFILE"
+    grep -q "$_zmsf" /proc/swaps 2>/dev/null && swapoff "$_zmsf" 2>/dev/null
+    return 0
+}
