@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eta <eta@local>
+Date: Tue, 29 Dec 2026 00:00:00 +0000
+Subject: [PATCH 19/19] mm/memcomp: add codec_stats sysfs (single-codec form)
+
+---
+--- a/mm/memcomp.c
++++ b/mm/memcomp.c
+@@ -5439,6 +5439,21 @@
+ 	return len;
+ }
+ 
++static ssize_t codec_stats_show(struct kobject *kobj,
++				struct kobj_attribute *attr, char *buf)
++{
++	u64 stored = mc16_zero_stored_bytes(atomic64_read(&memcomp_stored_bytes));
++	u64 compressed = (u64)atomic64_read(&memcomp_compressed_bytes);
++	ssize_t len;
++
++	mutex_lock(&memcomp_select_lock);
++	len = sysfs_emit(buf, "%s %llu %llu %llu\n",
++			 memcomp_compressor, stored / PAGE_SIZE,
++			 stored, compressed);
++	mutex_unlock(&memcomp_select_lock);
++	return len;
++}
++
+ static ssize_t zstd_level_show(struct kobject *kobj,
+ 			       struct kobj_attribute *attr, char *buf)
+ {
+@@ -6926,6 +6941,7 @@
+ static struct kobj_attribute stat_attr = __ATTR_RO(stat);
+ static struct kobj_attribute compressor_attr = __ATTR_RO(compressor);
+ static struct kobj_attribute zstd_level_attr = __ATTR_RW(zstd_level);
++static struct kobj_attribute codec_stats_attr = __ATTR_RO(codec_stats);
+ static struct kobj_attribute boot_compressor_attr = __ATTR_RW(boot_compressor);
+ static struct kobj_attribute async_enabled_attr = __ATTR_RW(async_enabled);
+ static struct kobj_attribute async_proactive_attr = __ATTR_RW(async_proactive);
+@@ -6963,6 +6979,7 @@
+ 	&stat_attr.attr,
+ 	&compressor_attr.attr,
+ 	&zstd_level_attr.attr,
++	&codec_stats_attr.attr,
+ 	&boot_compressor_attr.attr,
+ 	&async_enabled_attr.attr,
+ 	&async_proactive_attr.attr,
