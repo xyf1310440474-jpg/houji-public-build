@@ -173,11 +173,11 @@ perf_io() {
     _q="$_dk/queue"
     log perf "主盘 $_dk"
 
-    # I/O 调度器档位：auto=按原逻辑挑（none 优先）；其它=强制指定（bfq/mq-deadline/kyber/none）
+    # I/O 调度器档位：auto=按原逻辑挑（none 优先）；其它=强制指定（bfq/mq-deadline/kyber/none/adios）
     _io_prof=$(cfg IO_SCHEDULER auto)
     case "$_io_prof" in
         auto) _s=$(perf_pick_sched "$_dk") ;;
-        bfq|mq-deadline|kyber|none) _s="$_io_prof" ;;
+        bfq|mq-deadline|kyber|none|adios|cpq) _s="$_io_prof" ;;
         *) log perf "SKIP IO_SCHEDULER（未知档位: $_io_prof，回退 auto）"; _s=$(perf_pick_sched "$_dk") ;;
     esac
     if [ -n "$_s" ]; then
