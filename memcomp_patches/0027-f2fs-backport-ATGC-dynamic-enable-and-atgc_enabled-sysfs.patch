@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eta <eta@local>
+Date: Tue, 29 Dec 2026 20:05:00 +0000
+Subject: [PATCH 27/30] f2fs: backport ATGC dynamic enable and atgc_enabled sysfs
+
+Backport upstream 6efc3a05e613 (f2fs: enable atgc dynamically if
+conditions are met) and 6f092b55e1ad (f2fs: sysfs: support
+atgc_enabled) to GKI 6.1 f2fs, adapted to 6.1's void
+__f2fs_init_atgc_curseg()/f2fs_init_inmem_curseg().
+---
+--- a/fs/f2fs/f2fs.h
++++ b/fs/f2fs/f2fs.h
+@@ -3664,6 +3664,7 @@
+ int f2fs_npages_for_summary_flush(struct f2fs_sb_info *sbi, bool for_ra);
+ bool f2fs_segment_has_free_slot(struct f2fs_sb_info *sbi, int segno);
+ void f2fs_init_inmem_curseg(struct f2fs_sb_info *sbi);
++void f2fs_reinit_atgc_curseg(struct f2fs_sb_info *sbi);
+ void f2fs_save_inmem_curseg(struct f2fs_sb_info *sbi);
+ void f2fs_restore_inmem_curseg(struct f2fs_sb_info *sbi);
+ void f2fs_get_new_segment(struct f2fs_sb_info *sbi,
+--- a/fs/f2fs/checkpoint.c
++++ b/fs/f2fs/checkpoint.c
+@@ -1713,6 +1713,7 @@
+ 	}
+ 
+ 	f2fs_restore_inmem_curseg(sbi);
++	f2fs_reinit_atgc_curseg(sbi);
+ stop:
+ 	unblock_operations(sbi);
+ 	stat_inc_cp_count(sbi->stat_info);
+--- a/fs/f2fs/segment.c
++++ b/fs/f2fs/segment.c
+@@ -2859,11 +2859,11 @@
+ 	stat_inc_seg_type(sbi, curseg);
+ }
+ 
+-static void __f2fs_init_atgc_curseg(struct f2fs_sb_info *sbi)
++static void __f2fs_init_atgc_curseg(struct f2fs_sb_info *sbi, bool force)
+ {
+ 	struct curseg_info *curseg = CURSEG_I(sbi, CURSEG_ALL_DATA_ATGC);
+ 
+-	if (!sbi->am.atgc_enabled)
++	if (!sbi->am.atgc_enabled && !force)
+ 		return;
+ 
+ 	f2fs_down_read(&SM_I(sbi)->curseg_lock);
+@@ -2877,11 +2877,26 @@
+ 	mutex_unlock(&curseg->curseg_mutex);
+ 
+ 	f2fs_up_read(&SM_I(sbi)->curseg_lock);
+-
+ }
++
+ void f2fs_init_inmem_curseg(struct f2fs_sb_info *sbi)
+ {
+-	__f2fs_init_atgc_curseg(sbi);
++	__f2fs_init_atgc_curseg(sbi, false);
++}
++
++void f2fs_reinit_atgc_curseg(struct f2fs_sb_info *sbi)
++{
++	if (!test_opt(sbi, ATGC))
++		return;
++	if (sbi->am.atgc_enabled)
++		return;
++	if (le64_to_cpu(F2FS_CKPT(sbi)->elapsed_time) <
++			sbi->am.age_threshold)
++		return;
++
++	__f2fs_init_atgc_curseg(sbi, true);
++	sbi->am.atgc_enabled = true;
++	f2fs_info(sbi, "reenabled age threshold GC");
+ }
+ 
+ static void __f2fs_save_inmem_curseg(struct f2fs_sb_info *sbi, int type)
+--- a/fs/f2fs/sysfs.c
++++ b/fs/f2fs/sysfs.c
+@@ -143,6 +143,12 @@
+ 				&SM_I(sbi)->dcc_info->discard_cmd_cnt));
+ }
+ 
++static ssize_t atgc_enabled_show(struct f2fs_attr *a,
++		struct f2fs_sb_info *sbi, char *buf)
++{
++	return sysfs_emit(buf, "%d\n", sbi->am.atgc_enabled ? 1 : 0);
++}
++
+ static ssize_t gc_mode_show(struct f2fs_attr *a,
+ 		struct f2fs_sb_info *sbi, char *buf)
+ {
+@@ -946,6 +952,7 @@
+ F2FS_GENERAL_RO_ATTR(mounted_time_sec);
+ F2FS_GENERAL_RO_ATTR(main_blkaddr);
+ F2FS_GENERAL_RO_ATTR(pending_discard);
++F2FS_GENERAL_RO_ATTR(atgc_enabled);
+ F2FS_GENERAL_RO_ATTR(gc_mode);
+ #ifdef CONFIG_F2FS_STAT_FS
+ F2FS_STAT_ATTR(STAT_INFO, f2fs_stat_info, cp_foreground_calls, cp_count);
+@@ -1112,6 +1119,7 @@
+ 	ATTR_LIST(atgc_candidate_count),
+ 	ATTR_LIST(atgc_age_weight),
+ 	ATTR_LIST(atgc_age_threshold),
++	ATTR_LIST(atgc_enabled),
+ 	ATTR_LIST(seq_file_ra_mul),
+ 	ATTR_LIST(gc_segment_mode),
+ 	ATTR_LIST(gc_reclaimed_segments),
