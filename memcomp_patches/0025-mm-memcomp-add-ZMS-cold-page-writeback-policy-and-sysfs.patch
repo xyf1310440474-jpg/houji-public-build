@@ -1,0 +1,243 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eta <eta@local>
+Date: Wed, 30 Dec 2026 03:30:00 +0000
+Subject: [PATCH 25/25] mm/memcomp: add ZMS cold-page writeback policy and sysfs
+
+Add a ZMS policy layer for memcomp writeback of cold payloads to real
+swap, matching the interface read by memcomp-monitor:
+/sys/kernel/mm/memcomp/zms/{enabled,daily_limit_mb,lifetime_limit_mb,
+lifetime_written_mb,stats}.  enabled gates new writeback scopes (default
+on), limits are MiB (0 = unlimited) and cap the per-scope entry budget,
+and successful settlements are metered into the lifetime/daily counters.
+--- a/mm/memcomp.c
++++ b/mm/memcomp.c
+@@ -1417,6 +1417,84 @@
+ 	return handle;
+ }
+ 
++/*
++ * ZMS cold-page writeback policy: gate and meter memcomp writeback of cold
++ * payloads to swap.  Limits are in MiB, 0 means unlimited.
++ */
++static bool memcomp_zms_enabled __read_mostly = true;
++static u64 memcomp_zms_daily_limit_mb;
++static u64 memcomp_zms_lifetime_limit_mb;
++static atomic64_t memcomp_zms_written_bytes = ATOMIC64_INIT(0);
++static atomic64_t memcomp_zms_written_pages = ATOMIC64_INIT(0);
++static atomic64_t memcomp_zms_daily_bytes = ATOMIC64_INIT(0);
++static atomic64_t memcomp_zms_day = ATOMIC64_INIT(0);
++static atomic64_t memcomp_zms_requests = ATOMIC64_INIT(0);
++static atomic64_t memcomp_zms_skipped_disabled = ATOMIC64_INIT(0);
++static atomic64_t memcomp_zms_skipped_daily = ATOMIC64_INIT(0);
++static atomic64_t memcomp_zms_skipped_lifetime = ATOMIC64_INIT(0);
++
++static void memcomp_zms_roll_day(void)
++{
++	s64 today = ktime_get_real_seconds() / 86400;
++	s64 old = atomic64_read(&memcomp_zms_day);
++
++	if (old != today && atomic64_cmpxchg(&memcomp_zms_day, old, today) == old)
++		atomic64_set(&memcomp_zms_daily_bytes, 0);
++}
++
++/* Called after a payload has been settled into a real swap slot. */
++static void memcomp_zms_account(unsigned int bytes)
++{
++	memcomp_zms_roll_day();
++	atomic64_inc(&memcomp_zms_written_pages);
++	atomic64_add(bytes, &memcomp_zms_written_bytes);
++	atomic64_add(bytes, &memcomp_zms_daily_bytes);
++}
++
++/* Cap a writeback entry budget by the remaining ZMS quota. */
++static unsigned long memcomp_zms_limit_entries(unsigned long entries)
++{
++	u64 written, daily, limit, remain = U64_MAX;
++
++	if (!entries)
++		return 0;
++	atomic64_inc(&memcomp_zms_requests);
++	if (!READ_ONCE(memcomp_zms_enabled)) {
++		atomic64_inc(&memcomp_zms_skipped_disabled);
++		return 0;
++	}
++	memcomp_zms_roll_day();
++	written = atomic64_read(&memcomp_zms_written_bytes);
++	daily = atomic64_read(&memcomp_zms_daily_bytes);
++	limit = READ_ONCE(memcomp_zms_lifetime_limit_mb);
++	if (limit) {
++		u64 max = limit << 20;
++
++		if (written >= max) {
++			atomic64_inc(&memcomp_zms_skipped_lifetime);
++			return 0;
++		}
++		remain = min_t(u64, remain, max - written);
++	}
++	limit = READ_ONCE(memcomp_zms_daily_limit_mb);
++	if (limit) {
++		u64 max = limit << 20;
++
++		if (daily >= max) {
++			atomic64_inc(&memcomp_zms_skipped_daily);
++			return 0;
++		}
++		remain = min_t(u64, remain, max - daily);
++	}
++	if (remain != U64_MAX) {
++		u64 max_entries = DIV_ROUND_UP(remain, PAGE_SIZE);
++
++		if (max_entries < entries)
++			entries = (unsigned long)max_entries;
++	}
++	return entries;
++}
++
+ static void memcomp_zs_free(u8 pool_idx, unsigned long handle)
+ {
+ #ifdef CONFIG_MEMCOMP_KUNIT_TEST
+@@ -2576,6 +2654,7 @@
+ 	 * it always has; near the close point it stops the scope there.
+ 	 */
+ 	budget = min(memcomp_writeback_budget_values(cold, drain), excess);
++	budget = memcomp_zms_limit_entries(budget);
+ 	WRITE_ONCE(memcomp_writeback_budget[nid], budget);
+ 	memcomp_debug_add(budget, &memcomp_writeback_budget_granted);
+ 	if (feedback == MEMCOMP_WRITEBACK_EFFECTIVE)
+@@ -7925,6 +8004,105 @@
+ 	.attrs = mc16_sddc_attrs,
+ };
+ 
++static ssize_t zms_enabled_show(struct kobject *kobj,
++				struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%d\n", READ_ONCE(memcomp_zms_enabled) ? 1 : 0);
++}
++
++static ssize_t zms_enabled_store(struct kobject *kobj,
++				 struct kobj_attribute *attr,
++				 const char *buf, size_t count)
++{
++	bool enabled;
++
++	if (kstrtobool(buf, &enabled))
++		return -EINVAL;
++	WRITE_ONCE(memcomp_zms_enabled, enabled);
++	return count;
++}
++
++#define MC16_ZMS_LIMIT_ATTR(_name)					\
++static ssize_t zms_##_name##_show(struct kobject *kobj,			\
++				  struct kobj_attribute *attr, char *buf)	\
++{									\
++	return sysfs_emit(buf, "%llu\n",				\
++			  (u64)READ_ONCE(memcomp_zms_##_name));		\
++}									\
++static ssize_t zms_##_name##_store(struct kobject *kobj,		\
++				   struct kobj_attribute *attr,		\
++				   const char *buf, size_t count)		\
++{									\
++	u64 val;							\
++									\
++	if (kstrtou64(buf, 0, &val))					\
++		return -EINVAL;						\
++	WRITE_ONCE(memcomp_zms_##_name, val);				\
++	return count;							\
++}									\
++static struct kobj_attribute zms_##_name##_attr =			\
++	__ATTR(_name, 0644, zms_##_name##_show, zms_##_name##_store)
++
++MC16_ZMS_LIMIT_ATTR(daily_limit_mb);
++MC16_ZMS_LIMIT_ATTR(lifetime_limit_mb);
++
++static ssize_t zms_lifetime_written_mb_show(struct kobject *kobj,
++					    struct kobj_attribute *attr,
++					    char *buf)
++{
++	return sysfs_emit(buf, "%llu\n",
++			  (u64)(atomic64_read(&memcomp_zms_written_bytes) >> 20));
++}
++
++static ssize_t zms_stats_show(struct kobject *kobj,
++			      struct kobj_attribute *attr, char *buf)
++{
++	ssize_t len = 0;
++
++	memcomp_zms_roll_day();
++	len += sysfs_emit_at(buf, len, "enabled %d\n",
++			     READ_ONCE(memcomp_zms_enabled) ? 1 : 0);
++	len += sysfs_emit_at(buf, len, "requests %llu\n",
++			     (u64)atomic64_read(&memcomp_zms_requests));
++	len += sysfs_emit_at(buf, len, "written_pages %llu\n",
++			     (u64)atomic64_read(&memcomp_zms_written_pages));
++	len += sysfs_emit_at(buf, len, "written_bytes %llu\n",
++			     (u64)atomic64_read(&memcomp_zms_written_bytes));
++	len += sysfs_emit_at(buf, len, "daily_bytes %llu\n",
++			     (u64)atomic64_read(&memcomp_zms_daily_bytes));
++	len += sysfs_emit_at(buf, len, "daily_limit_mb %llu\n",
++			     (u64)READ_ONCE(memcomp_zms_daily_limit_mb));
++	len += sysfs_emit_at(buf, len, "lifetime_limit_mb %llu\n",
++			     (u64)READ_ONCE(memcomp_zms_lifetime_limit_mb));
++	len += sysfs_emit_at(buf, len, "skipped_disabled %llu\n",
++			     (u64)atomic64_read(&memcomp_zms_skipped_disabled));
++	len += sysfs_emit_at(buf, len, "skipped_daily_limit %llu\n",
++			     (u64)atomic64_read(&memcomp_zms_skipped_daily));
++	len += sysfs_emit_at(buf, len, "skipped_lifetime_limit %llu\n",
++			     (u64)atomic64_read(&memcomp_zms_skipped_lifetime));
++	return len;
++}
++
++static struct kobj_attribute zms_enabled_attr =
++	__ATTR(enabled, 0644, zms_enabled_show, zms_enabled_store);
++static struct kobj_attribute zms_lifetime_written_mb_attr =
++	__ATTR(lifetime_written_mb, 0444, zms_lifetime_written_mb_show, NULL);
++static struct kobj_attribute zms_stats_attr =
++	__ATTR(stats, 0444, zms_stats_show, NULL);
++
++static struct attribute *mc16_zms_attrs[] = {
++	&zms_enabled_attr.attr,
++	&zms_daily_limit_mb_attr.attr,
++	&zms_lifetime_limit_mb_attr.attr,
++	&zms_lifetime_written_mb_attr.attr,
++	&zms_stats_attr.attr,
++	NULL,
++};
++
++static const struct attribute_group mc16_zms_attr_group = {
++	.attrs = mc16_zms_attrs,
++};
++
+ static struct attribute *memcomp_attrs[] = {
+ 	&stat_attr.attr,
+ 	&compressor_attr.attr,
+@@ -7964,6 +8142,7 @@
+ {
+ 	struct kobject *memcomp_kobj;
+ 	struct kobject *sddc_kobj;
++	struct kobject *zms_kobj;
+ 	int ret;
+ 
+ 	if (!mm_kobj)
+@@ -7983,6 +8162,12 @@
+ 		if (ret)
+ 			kobject_put(sddc_kobj);
+ 	}
++	zms_kobj = kobject_create_and_add("zms", memcomp_kobj);
++	if (zms_kobj) {
++		ret = sysfs_create_group(zms_kobj, &mc16_zms_attr_group);
++		if (ret)
++			kobject_put(zms_kobj);
++	}
+ 	return 0;
+ }
+ subsys_initcall(memcomp_sysfs_init);
+--- a/mm/memcomp/writeback.h
++++ b/mm/memcomp/writeback.h
+@@ -117,6 +117,7 @@
+ 		view.member->payload_charge = 0;
+ 	/* Length, raw/samefill, stored and compressed gauges do not change. */
+ 	memcomp_debug_long_inc(&memcomp_swapped_entries);
++	memcomp_zms_account(bytes);
+ 	if (swap->packed)
+ 		memcomp_debug_inc(&memcomp_writeback_packed_payloads);
+ 	return 0;
