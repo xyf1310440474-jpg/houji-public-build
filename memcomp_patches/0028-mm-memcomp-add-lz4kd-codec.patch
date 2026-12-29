@@ -29,7 +29,7 @@ new file mode 100644
 +ifeq ($(CONFIG_KERNEL_MODE_NEON),y)
 +obj-$(CONFIG_MEMCOMP) += lz4kd_neon.o
 +CFLAGS_REMOVE_lz4kd_neon.o += -mgeneral-regs-only
-+CFLAGS_lz4kd_neon.o += -ffreestanding
++CFLAGS_lz4kd_neon.o += -ffreestanding -isystem $(shell $(CC) -print-file-name=include)
 +endif
 +endif
 
