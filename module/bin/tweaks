@@ -652,6 +652,7 @@ EOF
         "$_j_freq" "$_j_freqprof" "$_j_freqcs" "$_j_ftl" "$_nd" "$_j_nmax7"
     # memcomp 状态（available/algo/stat 摘要 + 压缩比），供 WebUI 显示
     _mcr=null
+    _mc_tiered=null; _mc_zlevel=null; _mc_codec='""'; _mc_sddc='""'; _mc_zms='""'
     if memcomp_available 2>/dev/null; then
         _j_mc_avail=1
         _jq "$(memcomp_current 2>/dev/null)"; _j_mc_algo=$JV
@@ -659,11 +660,43 @@ EOF
         # stat 前两列 = 存下的原页字节 / 压缩后字节，和 zram orig/compr 同口径算整数比
         _mcr=$(awk '{ printf "%d", ($2 > 0 ? $1 / $2 : 0); exit }' "$MC_ROOT/stat" 2>/dev/null)
         is_num "$_mcr" || _mcr=null
+        # 新增 sysfs：tiered(0/1) / zstd_level(1..3) / codec_stats("name pages orig comp;...")
+        # / sddc/* 与 zms/* 拼成 kv 串（key=value;），前端解析
+        _mv=""; _readf "$MC_ROOT/tiered"; _mv=$_RF; is_num "$_mv" && _mc_tiered=$_mv
+        _mv=""; _readf "$MC_ROOT/zstd_level"; _mv=$_RF; is_num "$_mv" && _mc_zlevel=$_mv
+        _mcs=""
+        if [ -r "$MC_ROOT/codec_stats" ]; then
+            while IFS= read -r _mcl; do
+                [ -n "$_mcl" ] || continue
+                _mcs="$_mcs$_mcl;"
+            done < "$MC_ROOT/codec_stats"
+        fi
+        _jq "$_mcs"; _mc_codec=$JV
+        _mcs=""
+        for _mf in enabled eligible candidates weak_filtered promoted aliases delta_attempts deltas delta_bytes splices busy proof_failures slab_bytes index_bytes; do
+            [ -r "$MC_ROOT/sddc/$_mf" ] || continue
+            _mv=""; _readf "$MC_ROOT/sddc/$_mf"; _mv=$_RF
+            is_num "$_mv" && _mcs="$_mcs$_mf=$_mv;"
+        done
+        _jq "$_mcs"; _mc_sddc=$JV
+        _mcs=""
+        for _mf in enabled daily_limit_mb lifetime_limit_mb lifetime_written_mb; do
+            [ -r "$MC_ROOT/zms/$_mf" ] || continue
+            _mv=""; _readf "$MC_ROOT/zms/$_mf"; _mv=$_RF
+            is_num "$_mv" && _mcs="$_mcs$_mf=$_mv;"
+        done
+        if [ -r "$MC_ROOT/zms/stats" ]; then
+            while read -r _mk _mv; do
+                case "${_mk:-}" in ''|*[!a-z_]*) continue ;; esac
+                is_num "$_mv" && _mcs="$_mcs$_mk=$_mv;"
+            done < "$MC_ROOT/zms/stats"
+        fi
+        _jq "$_mcs"; _mc_zms=$JV
     else
         _j_mc_avail=0; _j_mc_algo='""'; _j_mc_stat='""'
     fi
-    printf '"zram":{"ratio":%s,"algo":%s},"memcomp":{"available":%s,"algo":%s,"stat":%s,"ratio":%s},' \
-        "$_j_zr" "$_j_zalgo" "$_j_mc_avail" "$_j_mc_algo" "$_j_mc_stat" "$_mcr"
+    printf '"zram":{"ratio":%s,"algo":%s},"memcomp":{"available":%s,"algo":%s,"stat":%s,"ratio":%s,"tiered":%s,"zstd_level":%s,"codec_stats":%s,"sddc":%s,"zms":%s},' \
+        "$_j_zr" "$_j_zalgo" "$_j_mc_avail" "$_j_mc_algo" "$_j_mc_stat" "$_mcr" "$_mc_tiered" "$_mc_zlevel" "$_mc_codec" "$_mc_sddc" "$_mc_zms"
     printf '"perf":{"ok":%s,"total":%s,"nodes":%s,"sched":%s,"readahead":%s,"cc":%s,"disk":%s},' \
         "$_j_aok" "$_j_atot" "$_pnodes" "$_j_ioq" "$_j_ra" "$_j_cc" "$_j_dk"
     printf '"conf":%s}\n' "$_j_conf"
@@ -799,6 +832,21 @@ case "${1:-}" in
                     memcomp_switch "$3" && { conf_set MEMCOMP_COMPRESSOR "$3"; echo "memcomp -> $3"; } || echo "切换失败（回读校验不符或内核未启用）"
                 fi
                 ;;
+            tiered)
+                case "${3:-}" in
+                    0|1) memcomp_tiered_set "$3" && echo "tiered -> $3" || echo "设置失败（内核无 tiered 节点或写入被拒）" ;;
+                    *)   echo "用法: tweaks memcomp tiered 0|1" ;;
+                esac ;;
+            zstd_level)
+                case "${3:-}" in
+                    1|2|3) memcomp_zstd_level_set "$3" && echo "zstd_level -> $3" || echo "设置失败（内核无 zstd_level 节点或越界）" ;;
+                    *)     echo "用法: tweaks memcomp zstd_level 1|2|3" ;;
+                esac ;;
+            zms)
+                case "${3:-}" in
+                    0|1) memcomp_zms_set "$3" && echo "zms -> $3" || echo "设置失败（内核无 zms 节点或写入被拒）" ;;
+                    *)   echo "用法: tweaks memcomp zms 0|1" ;;
+                esac ;;
             *)       memcomp_status ;;
         esac
         ;;

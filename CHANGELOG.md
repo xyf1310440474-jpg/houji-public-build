@@ -2,6 +2,17 @@
 
 本文件记录 houji-bore-kernel 的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased] — 2026-12-30（模块 v1.16.0：memcomp 新特性 + ADIOS 选项）
+
+### Added（新增）
+- WebUI「系统调优」新增：分层压缩开关（tiered）、ZSTD 等级选择（1~3）、ZMS 冷页回写开关；一行摘要显示分算法压缩率（codec_stats）与 SDDC 去重/差分计数、ZMS 已写量
+- `tweaks memcomp tiered 0|1`、`tweaks memcomp zstd_level 1|2|3`、`tweaks memcomp zms 0|1` 三个子命令
+- `tweaks json` 的 `memcomp` 对象新增 `tiered`、`zstd_level`、`codec_stats`、`sddc`、`zms` 字段（旧内核无节点时优雅为 null/空）
+- 性能调优 IO 调度器新增 `adios` 选项（需内核 CONFIG_MQ_IOSCHED_ADIOS）
+
+### Changed（变更）
+- 模块 v1.15.3 → v1.16.0（versionCode 11600）。
+
 ## [Unreleased] — 2026-12-28（模块 v1.15.3：smart 守护不再刷 /proc 读失败日志）
 
 ### Fixed（修复）

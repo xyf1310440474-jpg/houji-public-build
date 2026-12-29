@@ -98,3 +98,44 @@ memcomp_status() {
     memcomp_stat 2>/dev/null | tr '\n' ' ' || echo "?"
     echo ""
 }
+
+# ---------- memcomp 扩展节点（tiered / zstd_level / zms）----------
+memcomp_tiered_get() {
+    [ -r "$MC_ROOT/tiered" ] || return 1
+    IFS= read -r _v < "$MC_ROOT/tiered" || return 1
+    printf '%s' "$_v"
+}
+memcomp_tiered_set() {
+    case "${1:-}" in 0|1) ;; *) return 2 ;; esac
+    memcomp_available || return 2
+    [ -w "$MC_ROOT/tiered" ] || return 2
+    printf '%s' "$1" > "$MC_ROOT/tiered" 2>/dev/null || return 1
+    _v=$(memcomp_tiered_get 2>/dev/null) || _v=""
+    [ "$_v" = "$1" ] || return 1
+    log perf "memcomp: tiered -> $1"
+    return 0
+}
+memcomp_zstd_level_get() {
+    [ -r "$MC_ROOT/zstd_level" ] || return 1
+    IFS= read -r _v < "$MC_ROOT/zstd_level" || return 1
+    printf '%s' "$_v"
+}
+memcomp_zstd_level_set() {
+    case "${1:-}" in 1|2|3) ;; *) return 2 ;; esac
+    memcomp_available || return 2
+    [ -w "$MC_ROOT/zstd_level" ] || return 2
+    printf '%s' "$1" > "$MC_ROOT/zstd_level" 2>/dev/null || return 1
+    _v=$(memcomp_zstd_level_get 2>/dev/null) || _v=""
+    [ "$_v" = "$1" ] || return 1
+    log perf "memcomp: zstd_level -> $1"
+    return 0
+}
+memcomp_zms_set() {
+    case "${1:-}" in 0|1) ;; *) return 2 ;; esac
+    [ -w "$MC_ROOT/zms/enabled" ] || return 2
+    printf '%s' "$1" > "$MC_ROOT/zms/enabled" 2>/dev/null || return 1
+    _v=""; IFS= read -r _v < "$MC_ROOT/zms/enabled" 2>/dev/null
+    [ "$_v" = "$1" ] || return 1
+    log perf "memcomp: zms enabled -> $1"
+    return 0
+}
