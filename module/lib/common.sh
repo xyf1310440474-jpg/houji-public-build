@@ -414,6 +414,14 @@ screen_is_on() {
 # 当前前台包：缓存到 $STATE/fg，TTL 秒内直接读缓存；灭屏时 TTL 放宽到 30s
 # 输出包名（可能为空）
 fg_pkg_get() {
+    # 若有 logcat 事件守护在跑，state/fg 由事件实时维护，直接信它（零轮询）
+    if daemon_alive fg; then
+        _fg_pkg=""; _fg_ts=""
+        if [ -r "$STATE/fg" ]; then
+            { read -r _fg_pkg _fg_ts < "$STATE/fg"; } 2>/dev/null
+        fi
+        if [ -n "$_fg_pkg" ]; then printf '%s' "$_fg_pkg"; return 0; fi
+    fi
     _fg_ttl=${1:-3}
     if ! screen_is_on; then _fg_ttl=30; fi
     _fg_now=$(date +%s 2>/dev/null)
@@ -429,5 +437,24 @@ fg_pkg_get() {
     _fg_pkg=${_fg_top%%/*}
     printf '%s %s\n' "$_fg_pkg" "$_fg_now" > "$STATE/fg" 2>/dev/null
     printf '%s' "$_fg_pkg"
+}
+
+# 前台事件守护（r4.1）：常驻读 events 缓冲的 wm_set_resumed_activity 事件，
+# 切 app 时立刻把包名写进 $STATE/fg，供 fg_pkg_get 直接读取（不再轮询 dumpsys）
+fg_events_daemon() {
+    while :; do
+        logcat -b events -s wm_set_resumed_activity 2>/dev/null | while IFS= read -r _ln; do
+            case "$_ln" in
+                *'wm_set_resumed_activity: [0,'*)
+                    _r=${_ln#*wm_set_resumed_activity: }
+                    _r=${_r#*0,}
+                    _p=${_r%%/*}
+                    case "$_p" in ''|*[!A-Za-z0-9_.]*) continue ;; esac
+                    printf '%s %s\n' "$_p" "$(date +%s)" > "$STATE/fg"
+                    ;;
+            esac
+        done
+        sleep 2
+    done
 }
 

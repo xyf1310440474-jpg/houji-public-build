@@ -57,6 +57,8 @@ fi
 . "$MODDIR/lib/zram.sh"
 memcomp_apply_conf && logmain "memcomp 开关已按配置套用"
 memcomp_zms_swap_up && logmain "memcomp: zms swapfile 就绪"
+# 前台切换事件守护（logcat events → state/fg，替代 dumpsys 轮询）
+daemon_start fg sh "$MODDIR/bin/tweaks" __daemon fg || logmain "fg 事件守护启动失败"
 
 # 智能调度增强守护（独立叠加层：线程绑核/甜点/日用分档/场景分类）
 # 默认关（ENABLE_SMART=0），需在 WebUI 或 tweaks feature smart 1 打开。

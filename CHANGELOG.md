@@ -16,6 +16,8 @@
 - 前台应用改为共享缓存 `state/fg`（TTL 3s，灭屏 30s）：`freq`/`smart` 不再各自每 2~3 秒 `dumpsys activity`，改为读缓存
 - 守护灭屏降频：freq 30s、smart 30s、gpu 30s、thermal 15s；亮屏恢复原轮询
 - 亮屏判断改为读 `/sys/class/drm/card0-DSI-1/dpms`（零 fork）
+- 新增 `fg` 事件守护：常驻 `logcat -b events -s wm_set_resumed_activity`，切应用时实时更新 `state/fg`（零轮询，替代 dumpsys）；守护掉线由 watchdog 自动拉起
+- WebUI「ZMS 回写缓冲」上限从 2048 MB 扩展到 4096 / 8192 / 16384 MB
 
 ## [Unreleased] — 2026-12-30（模块 v1.16.2：ZMS 回写 swapfile 由模块托管）
 

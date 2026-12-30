@@ -37,4 +37,8 @@ while :; do
         logmain "watchdog: thermal 守护掉线，自动拉起"
         daemon_start thermal sh "$MODDIR/bin/tweaks" __daemon thermal
     fi
+    if ! daemon_alive fg; then
+        logmain "watchdog: fg 事件守护掉线，自动拉起"
+        daemon_start fg sh "$MODDIR/bin/tweaks" __daemon fg
+    fi
 done

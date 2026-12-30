@@ -40,6 +40,7 @@ if [ "${1:-}" = __daemon ]; then
         freq)      load_conf; freq_daemon ;;
         smart)     load_conf; aether_daemon ;;
         zramwb)    load_conf; zramwb_daemon ;;
+        fg)        load_conf; fg_events_daemon ;;
         *)       echo "unknown daemon: ${1:-}" >&2; exit 2 ;;
     esac
     exit 0
