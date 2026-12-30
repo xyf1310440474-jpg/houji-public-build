@@ -40,9 +40,9 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
 -	    hdr.base_codec == MC16_CODEC_DELTA)
 +	    hdr.base_codec == MC16_CODEC_DELTA) {
 +		atomic64_inc(&mc16_sddc_dec_hdr_fail);
-+		pr_err_ratelimited("memcomp: sddc delta decode: bad header len=%u magic=%08x ver=%u hsz=%u base=%lx blen=%u bcodec=%u\n",
++		pr_err_ratelimited("memcomp: sddc delta decode: bad header len=%u magic=%08x ver=%u hsz=%u base=%llx blen=%u bcodec=%u\n",
 +				   len, hdr.magic, hdr.version, hdr.hdr_size,
-+				   hdr.base_handle, hdr.base_len, hdr.base_codec);
++				   (unsigned long long)hdr.base_handle, hdr.base_len, hdr.base_codec);
  		return -EIO;
 +	}
  
@@ -52,8 +52,8 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  	if (!bsrc) {
 +		atomic64_inc(&mc16_sddc_dec_base_map_fail);
  		local_unlock(&memcomp_delta_ctxs.lock);
-+		pr_err_ratelimited("memcomp: sddc delta decode: base zs_map failed base=%lx blen=%u bcodec=%u len=%u\n",
-+				   hdr.base_handle, hdr.base_len, hdr.base_codec, len);
++		pr_err_ratelimited("memcomp: sddc delta decode: base zs_map failed base=%llx blen=%u bcodec=%u len=%u\n",
++				   (unsigned long long)hdr.base_handle, hdr.base_len, hdr.base_codec, len);
  		return -EIO;
  	}
  	ret = memcomp_decompress_payload(bsrc, hdr.base_len, ctx->page,
@@ -62,8 +62,8 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
 -	if (!ret) {
 +	if (ret) {
 +		atomic64_inc(&mc16_sddc_dec_base_decomp_fail);
-+		pr_err_ratelimited("memcomp: sddc delta decode: base decompress failed ret=%d base=%lx blen=%u bcodec=%u len=%u\n",
-+				   ret, hdr.base_handle, hdr.base_len,
++		pr_err_ratelimited("memcomp: sddc delta decode: base decompress failed ret=%d base=%llx blen=%u bcodec=%u len=%u\n",
++				   ret, (unsigned long long)hdr.base_handle, hdr.base_len,
 +				   hdr.base_codec, len);
 +	} else {
  		int n = crystal_lz4kd_decode_delta(
@@ -77,8 +77,8 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
 -		else
 +		} else {
 +			atomic64_inc(&mc16_sddc_dec_delta_fail);
-+			pr_err_ratelimited("memcomp: sddc delta decode: lz4kd delta failed n=%d base=%lx blen=%u bcodec=%u len=%u\n",
-+					   n, hdr.base_handle, hdr.base_len,
++			pr_err_ratelimited("memcomp: sddc delta decode: lz4kd delta failed n=%d base=%llx blen=%u bcodec=%u len=%u\n",
++					   n, (unsigned long long)hdr.base_handle, hdr.base_len,
 +					   hdr.base_codec, len);
  			ret = -EIO;
 +		}
@@ -158,16 +158,17 @@ diff --git a/mm/memcomp/load.h b/mm/memcomp/load.h
  		ret = -EIO;
  		goto out;
  	}
-@@ -37,6 +39,8 @@
+@@ -37,6 +39,9 @@
  		goto out;
  	}
  	if (!mc16_payload_length_decode(state, *view.length, &bytes)) {
-+		pr_err_ratelimited("memcomp: load: bad length state=%u len=%u flags=%04x word=%lx\n",
-+				   state, *view.length, *view.flags, *view.word);
++		pr_err_ratelimited("memcomp: load: bad length state=%u len=%u flags=%04x word=%llx\n",
++				   state, *view.length, *view.flags,
++				   (unsigned long long)*view.word);
  		ret = -EIO;
  		goto out;
  	}
-@@ -55,6 +59,8 @@
+@@ -55,6 +60,8 @@
  		unsigned int codec;
  
  		if (!mc16_swap_decode(word, *view.length, &fields)) {
@@ -176,7 +177,7 @@ diff --git a/mm/memcomp/load.h b/mm/memcomp/load.h
  			ret = -EIO;
  			goto out;
  		}
-@@ -81,12 +87,16 @@
+@@ -81,12 +88,16 @@
  	}
  #endif
  	if ((state != MC16_STORED && state != MC16_WRITEBACK) || !word) {
