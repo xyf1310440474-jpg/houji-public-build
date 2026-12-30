@@ -163,7 +163,8 @@ memcomp_apply_conf() {
     memcomp_available 2>/dev/null || return 0
     memcomp_tiered_set "$(cfg MEMCOMP_TIERED 1)" 2>/dev/null || true
     memcomp_zstd_level_set "$(cfg MEMCOMP_ZSTD_LEVEL 2)" 2>/dev/null || true
-    memcomp_sddc_set "$(cfg MEMCOMP_SDDC 1)" 2>/dev/null || true
+    # SDDC 已停用（稳定性未过关，等上游公开修复后再开）
+    memcomp_sddc_set 0 2>/dev/null || true
     _mz=$(cfg MEMCOMP_ZMS 1)
     [ "$_mz" = default ] || memcomp_zms_set "$_mz" 2>/dev/null || true
     return 0
@@ -179,13 +180,15 @@ memcomp_zms_swap_up() {
     # 已挂上就直接返回
     grep -q "$_zmsf" /proc/swaps 2>/dev/null && return 0
     if [ ! -f "$_zmsf" ] || [ "$(stat -c %s "$_zmsf" 2>/dev/null || echo 0)" != "$((_mb * 1024 * 1024))" ]; then
-        log perf "memcomp: 创建 swapfile $_f (${_mb}MB)"
+        log perf "memcomp: 创建 swapfile $_zmsf (${_mb}MB)"
+        # 旧文件可能是别的 SELinux label（swapfile_t），直接覆盖写不进去——先删再建
+        rm -f "$_zmsf" 2>/dev/null
         dd if=/dev/zero of="$_zmsf" bs=1M count="$_mb" 2>/dev/null || { log perf "memcomp: swapfile 创建失败"; return 1; }
         chmod 600 "$_zmsf" 2>/dev/null
         mkswap "$_zmsf" >/dev/null 2>&1 || { log perf "memcomp: mkswap 失败"; return 1; }
     fi
     swapon "$_zmsf" 2>/dev/null || { log perf "memcomp: swapon 失败"; return 1; }
-    log perf "memcomp: zms swapfile 已挂上 $_f (${_mb}MB)"
+    log perf "memcomp: zms swapfile 已挂上 $_zmsf (${_mb}MB)"
     return 0
 }
 

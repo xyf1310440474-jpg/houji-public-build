@@ -74,7 +74,7 @@ houji-bore tweaks ${MODULE_VER:-?}
   tweaks memcomp set <lz4|zstd|lz4kd>  热切 memcomp 压缩器（失败回读校验）
   tweaks memcomp tiered <0|1>    分层压缩（前台直接回收 LZ4 / 后台 ZSTD）
   tweaks memcomp zstd_level <1-3> ZSTD 压缩等级
-  tweaks memcomp sddc <0|1>      SDDC 去重/差分开关
+  tweaks memcomp sddc            SDDC 已停用（保留占位，不再可切换）
   tweaks memcomp zms <0|1>       ZMS 冷页写回开关
   tweaks f2fs-gc              v1.3: 触发 f2fs 紧急 GC 30 秒后恢复（建议息屏时用）
   tweaks set <KEY> <VALUE>   改配置项（自动写入 config.conf）
@@ -849,10 +849,8 @@ case "${1:-}" in
                     *)     echo "用法: tweaks memcomp zstd_level 1|2|3" ;;
                 esac ;;
             sddc)
-                case "${3:-}" in
-                    0|1) if memcomp_sddc_set "$3"; then conf_set MEMCOMP_SDDC "$3"; echo "sddc -> $3"; else echo "设置失败（内核无 sddc 节点或写入被拒）"; fi ;;
-                    *)   echo "用法: tweaks memcomp sddc 0|1" ;;
-                esac ;;
+                echo "SDDC 已停用（读回稳定性问题，等上游修复后再开放）"
+                return 1 ;;
             zms)
                 case "${3:-}" in
                     0|1) if memcomp_zms_set "$3"; then conf_set MEMCOMP_ZMS "$3"; echo "zms -> $3"; else echo "设置失败（内核无 zms 节点或写入被拒）"; fi ;;

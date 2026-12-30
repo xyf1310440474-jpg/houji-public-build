@@ -345,10 +345,10 @@ pre{
     <label class="sw"><input type="checkbox" id="sw-mc-tiered"><i></i></label>
     <span class="dim small">直接回收走 LZ4、后台走 ZSTD（tiered）</span>
   </div>
-  <div class="row" id="mc-sddc-row" style="margin-top:8px;flex-wrap:wrap;display:none">
+  <div class="row" id="mc-sddc-row" style="margin-top:8px;flex-wrap:wrap;display:none;opacity:.55">
     <label class="dim small" style="min-width:96px">SDDC 去重/差分</label>
-    <label class="sw"><input type="checkbox" id="sw-mc-sddc"><i></i></label>
-    <span class="dim small">相同页去重 + 相似页差分（省内存、吃一点 CPU）</span>
+    <label class="sw" style="pointer-events:none"><input type="checkbox" id="sw-mc-sddc" disabled><i></i></label>
+    <span class="dim small">已停用（读回稳定性未过关，等上游修复后再开放）</span>
   </div>
   <div class="row" id="mc-zlevel-row" style="margin-top:8px;flex-wrap:wrap;display:none">
     <label class="dim small" style="min-width:96px">ZSTD 等级</label>
@@ -1069,8 +1069,8 @@ function render(d) {
   var sddcKv0 = parseKv(mc.sddc);
   var mcSddcRow = $('#mc-sddc-row');
   var mcSddcSw = $('#sw-mc-sddc');
-  if (mcSddcRow) mcSddcRow.style.display = (sddcKv0 && sddcKv0.enabled !== undefined) ? '' : 'none';
-  if (mcSddcSw && sddcKv0 && sddcKv0.enabled !== undefined) setSwitch('#sw-mc-sddc', sddcKv0.enabled === 1);
+  if (mcSddcRow) mcSddcRow.style.display = (mcOn && sddcKv0 && sddcKv0.enabled !== undefined) ? '' : 'none';
+  if (mcSddcSw) { mcSddcSw.checked = false; mcSddcSw.disabled = true; }
   var mcZRow = $('#mc-zlevel-row');
   var mcZSel = $('#mc-zstd-level');
   if (mcZRow) mcZRow.style.display = (mcOn && mc.zstd_level !== null && mc.zstd_level !== undefined) ? '' : 'none';
@@ -1103,7 +1103,7 @@ function render(d) {
       });
     }
     var sddcKv = parseKv(mc.sddc);
-    if (sddcKv) mparts.push('SDDC ' + (sddcKv.enabled === 1 ? '开' : '关') + '（去重 ' + (sddcKv.aliases || 0) + ' / 差分 ' + (sddcKv.deltas || 0) + '）');
+    if (sddcKv) mparts.push('SDDC 已停用');
     if (zmsKv) mparts.push('ZMS ' + (zmsKv.enabled === 1 ? '开' : '关') + ' 已写 ' + (zmsKv.lifetime_written_mb || 0) + 'MB');
     if (mparts.length) { mcHint.style.display = ''; mcHint.textContent = mparts.join(' · '); }
     else { mcHint.style.display = 'none'; }

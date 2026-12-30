@@ -2,6 +2,16 @@
 
 本文件记录 houji-bore-kernel 的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased] — 2026-12-30（模块 v1.17.0：SDDC 停用 + ZMS swapfile 修复 + 限额补齐）
+
+### Changed（变更）
+- 停用 SDDC 去重/差分：默认配置改为 `MEMCOMP_SDDC=0`，开机套用强制写 0；WebUI 开关置灰不可点；CLI `tweaks memcomp sddc` 提示已停用
+- 模块 v1.16.2 → v1.17.0（versionCode 11700）。
+
+### Fixed（修复）
+- ZMS swapfile 创建失败：旧 swapfile 若带 `swapfile_t` SELinux 标签，`dd` 覆盖写不进去（留 0 字节文件 → swapon 失败）；改为先 `rm -f` 再重建
+- ZMS 日志错打 `$_f`（被 `log()` 覆盖）改为 `$_zmsf`
+- 内核：`memcomp_zms_limit_entries()` 也挂到 drain 写回配额上（原先只在 reclaim 预算入口生效）；`storage.h`/`swapoff.h` 的 codec 上限从 `MC16_CODEC_DELTA` 放宽到 `MC16_CODEC_LZ4KD`
 ## [Unreleased] — 2026-12-30（模块 v1.16.2：ZMS 回写 swapfile 由模块托管）
 
 ### Added（新增）

@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eta <eta@local>
+Date: Wed, 30 Dec 2026 00:00:00 +0000
+Subject: [PATCH 31/32] mm/memcomp: zms limit on drain quota + allow lz4kd codec checks
+
+---
+diff --git a/mm/memcomp.c b/mm/memcomp.c
+--- a/mm/memcomp.c
++++ b/mm/memcomp.c
+@@ -4886,6 +4886,7 @@
+ 	 */
+ 	quota = memcomp_writeback_budget_values(atomic_long_read(&lru->nr_entries),
+ 						READ_ONCE(memcomp_writeback_drain[nid]));
++	quota = memcomp_zms_limit_entries(quota);
+ 	/*
+ 	 * And never more than the pool holds above the gate's close point.
+ 	 * A closed gate owes nothing, including what an earlier period left.
+diff --git a/mm/memcomp/storage.h b/mm/memcomp/storage.h
+--- a/mm/memcomp/storage.h
++++ b/mm/memcomp/storage.h
+@@ -1121,7 +1121,7 @@
+ 	for (i = 0; i < nr; i++) {
+ 		state = payloads[i].bytes ? MC16_STORED : MC16_SAMEFILL;
+ 		if ((payloads[i].bytes && !payloads[i].word) ||
+-		    payloads[i].codec > MC16_CODEC_DELTA ||
++		    payloads[i].codec > MC16_CODEC_LZ4KD ||
+ 		    !mc16_payload_length_encode(state, payloads[i].bytes, &length) ||
+ 		    !mc16_flags_encode(state, order,
+ 				       (u64)payloads[i].codec << MC16_CODEC_SHIFT,
+diff --git a/mm/memcomp/swapoff.h b/mm/memcomp/swapoff.h
+--- a/mm/memcomp/swapoff.h
++++ b/mm/memcomp/swapoff.h
+@@ -29,7 +29,7 @@
+ 
+ 	state = payload->bytes ? MC16_STORED : MC16_SAMEFILL;
+ 	if (payload->charge || (payload->bytes && !payload->word) ||
+-	    payload->codec > MC16_CODEC_DELTA ||
++	    payload->codec > MC16_CODEC_LZ4KD ||
+ 	    !mc16_payload_length_encode(state, payload->bytes, &length) ||
+ 	    !mc16_swap_decode(expected_word, expected_length, &old) ||
+ 	    !swp_entry(old.type, old.swap_offset).val)
