@@ -401,3 +401,33 @@ gpu_conflict() {
     done
     return 1
 }
+
+# ---------- r4：亮屏判断 / 前台包共享缓存（替代各守护各自 dumpsys） ----------
+# 亮屏：读 DRM DPMS（内建 read，零 fork）；节点不存在时按亮屏处理（保持旧行为）
+screen_is_on() {
+    _so_d=""
+    { read -r _so_d < /sys/class/drm/card0-DSI-1/dpms; } 2>/dev/null
+    [ -n "$_so_d" ] || return 0
+    [ "$_so_d" = "On" ]
+}
+
+# 当前前台包：缓存到 $STATE/fg，TTL 秒内直接读缓存；灭屏时 TTL 放宽到 30s
+# 输出包名（可能为空）
+fg_pkg_get() {
+    _fg_ttl=${1:-3}
+    if ! screen_is_on; then _fg_ttl=30; fi
+    _fg_now=$(date +%s 2>/dev/null)
+    _fg_pkg=""; _fg_ts=""
+    if [ -r "$STATE/fg" ]; then
+        { read -r _fg_pkg _fg_ts < "$STATE/fg"; } 2>/dev/null
+    fi
+    if [ -n "$_fg_pkg" ] && [ -n "$_fg_ts" ] && [ $((_fg_now - _fg_ts)) -ge 0 ] && [ $((_fg_now - _fg_ts)) -lt "$_fg_ttl" ]; then
+        printf '%s' "$_fg_pkg"; return 0
+    fi
+    _fg_top=$(dumpsys activity activities 2>/dev/null | grep -m1 -oE 'mResumedActivity:.*' | grep -oE '[a-zA-Z0-9_.]+/[a-zA-Z0-9_.]+' | head -1)
+    [ -z "$_fg_top" ] && _fg_top=$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | grep -oE '[a-zA-Z0-9_.]+/[a-zA-Z0-9_.]+' | head -1)
+    _fg_pkg=${_fg_top%%/*}
+    printf '%s %s\n' "$_fg_pkg" "$_fg_now" > "$STATE/fg" 2>/dev/null
+    printf '%s' "$_fg_pkg"
+}
+

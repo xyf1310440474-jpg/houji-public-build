@@ -139,7 +139,7 @@ thermal_daemon() {
                 fi
             fi
         fi
-        sleep "$_poll"
+        if screen_is_on; then sleep "$_poll"; else sleep 15; fi
     done
 }
 

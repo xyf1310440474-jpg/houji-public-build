@@ -121,9 +121,8 @@ freq_apply_tl() {
 
 # ---------- 游戏前台检测：输出包名，返回值表示是否游戏 ----------
 freq_foreground_pkg() {
-    _top=$(dumpsys activity activities 2>/dev/null | grep -m1 -oE 'mResumedActivity:.*' | grep -oE '[a-zA-Z0-9_.]+/[a-zA-Z0-9_.]+' | head -1)
-    [ -z "$_top" ] && _top=$(dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | grep -oE '[a-zA-Z0-9_.]+/[a-zA-Z0-9_.]+' | head -1)
-    printf '%s' "${_top%%/*}"
+    # r4：共享缓存（state/fg，TTL 3s；灭屏 30s），不再每个守护各自 dumpsys
+    fg_pkg_get 3
 }
 
 freq_is_game() {
@@ -214,6 +213,10 @@ freq_daemon() {
                 freq_apply_tl restore
             fi
         fi
-        sleep "$(cfg FREQ_POLL_SEC 2)" 2>/dev/null || sleep 2
+        if screen_is_on; then
+            sleep "$(cfg FREQ_POLL_SEC 2)" 2>/dev/null || sleep 2
+        else
+            sleep 30
+        fi
     done
 }

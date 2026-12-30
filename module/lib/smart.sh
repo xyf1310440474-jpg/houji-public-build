@@ -234,6 +234,10 @@ aether_restore() {
 }
 
 # ---------- 守护（低开销：前台降频 + 切换驱动 + 轻量重扫）----------
+_aether_idle_sleep() {
+    if screen_is_on; then sleep "$_scan"; else sleep 30; fi
+}
+
 aether_daemon() {
     _aether_topo
     _load_rules
@@ -246,7 +250,7 @@ aether_daemon() {
         [ "$(cfg SMART_BIND_THREADS 0)" = 1 ] || { sleep 5; continue; }
         _load_rules   # conf 变化才重载
         _pkg=$(freq_foreground_pkg)
-        [ -n "$_pkg" ] || { sleep "$_scan"; continue; }
+        [ -n "$_pkg" ] || { _aether_idle_sleep; continue; }
         if [ "$_pkg" != "$_last_pkg" ]; then
             # app 切换：全量绑核一次
             aether_bind_leave
@@ -260,7 +264,7 @@ aether_daemon() {
                 _aether_bind "$_pkg"
             fi
         fi
-        sleep "$_scan"
+        _aether_idle_sleep
     done
 }
 

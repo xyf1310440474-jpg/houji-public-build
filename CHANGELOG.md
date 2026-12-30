@@ -12,6 +12,11 @@
 - ZMS swapfile 创建失败：旧 swapfile 若带 `swapfile_t` SELinux 标签，`dd` 覆盖写不进去（留 0 字节文件 → swapon 失败）；改为先 `rm -f` 再重建
 - ZMS 日志错打 `$_f`（被 `log()` 覆盖）改为 `$_zmsf`
 - 内核：`memcomp_zms_limit_entries()` 也挂到 drain 写回配额上（原先只在 reclaim 预算入口生效）；`storage.h`/`swapoff.h` 的 codec 上限从 `MC16_CODEC_DELTA` 放宽到 `MC16_CODEC_LZ4KD`
+### 功耗优化（r4：守护降开销）
+- 前台应用改为共享缓存 `state/fg`（TTL 3s，灭屏 30s）：`freq`/`smart` 不再各自每 2~3 秒 `dumpsys activity`，改为读缓存
+- 守护灭屏降频：freq 30s、smart 30s、gpu 30s、thermal 15s；亮屏恢复原轮询
+- 亮屏判断改为读 `/sys/class/drm/card0-DSI-1/dpms`（零 fork）
+
 ## [Unreleased] — 2026-12-30（模块 v1.16.2：ZMS 回写 swapfile 由模块托管）
 
 ### Added（新增）

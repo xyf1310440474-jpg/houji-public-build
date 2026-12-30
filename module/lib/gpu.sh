@@ -630,7 +630,7 @@ gpu_daemon() {
             fi
             sleep "$_poll"
         else
-            sleep "$_idle_poll"
+            if screen_is_on; then sleep "$_idle_poll"; else sleep 30; fi
         fi
     done
 }
