@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eta <eta@local>
+Date: Wed, 30 Dec 2026 00:00:00 +0000
+Subject: [PATCH 30/31] mm/memcomp: SDDC/decode failure diagnostics
+
+---
+diff --git a/mm/memcomp.c b/mm/memcomp.c
+--- a/mm/memcomp.c
++++ b/mm/memcomp.c
+@@ -1067,6 +1067,12 @@
+ static atomic64_t mc16_sddc_splices = ATOMIC64_INIT(0);
+ static atomic64_t mc16_sddc_busy = ATOMIC64_INIT(0);
+ static atomic64_t mc16_sddc_proof_failures = ATOMIC64_INIT(0);
++static atomic64_t mc16_sddc_dec_hdr_fail = ATOMIC64_INIT(0);
++static atomic64_t mc16_sddc_dec_base_map_fail = ATOMIC64_INIT(0);
++static atomic64_t mc16_sddc_dec_base_decomp_fail = ATOMIC64_INIT(0);
++static atomic64_t mc16_sddc_dec_delta_fail = ATOMIC64_INIT(0);
++static atomic64_t mc16_sddc_dec_codec_fail = ATOMIC64_INIT(0);
++static atomic64_t mc16_sddc_dec_len_fail = ATOMIC64_INIT(0);
+ static atomic64_t mc16_sddc_slab_bytes = ATOMIC64_INIT(0);
+ 
+ static void memcomp_zs_free(u8 pool_idx, unsigned long handle);
+@@ -1818,37 +1824,59 @@
+ 	void *bsrc;
+ 	int ret;
+ 
+-	if (len <= sizeof(hdr))
++	if (len <= sizeof(hdr)) {
++		atomic64_inc(&mc16_sddc_dec_hdr_fail);
++		pr_err_ratelimited("memcomp: sddc delta decode: short payload len=%u\n",
++				   len);
+ 		return -EIO;
++	}
+ 	memcpy(&hdr, src, sizeof(hdr));
+ 	if (hdr.magic != MC16_DELTA_MAGIC ||
+ 	    hdr.version != MC16_DELTA_VERSION ||
+ 	    hdr.hdr_size != sizeof(hdr) || !hdr.base_handle ||
+ 	    hdr.base_len == 0 || hdr.base_len > PAGE_SIZE ||
+ 	    hdr.base_codec > MC16_CODEC_LZ4KD ||
+-	    hdr.base_codec == MC16_CODEC_DELTA)
++	    hdr.base_codec == MC16_CODEC_DELTA) {
++		atomic64_inc(&mc16_sddc_dec_hdr_fail);
++		pr_err_ratelimited("memcomp: sddc delta decode: bad header len=%u magic=%08x ver=%u hsz=%u base=%lx blen=%u bcodec=%u\n",
++				   len, hdr.magic, hdr.version, hdr.hdr_size,
++				   hdr.base_handle, hdr.base_len, hdr.base_codec);
+ 		return -EIO;
++	}
+ 
+ 	local_lock(&memcomp_delta_ctxs.lock);
+ 	ctx = this_cpu_ptr(&memcomp_delta_ctxs);
+ 	bsrc = zs_map_object(memcomp_pools[0], hdr.base_handle, ZS_MM_RO);
+ 	if (!bsrc) {
++		atomic64_inc(&mc16_sddc_dec_base_map_fail);
+ 		local_unlock(&memcomp_delta_ctxs.lock);
++		pr_err_ratelimited("memcomp: sddc delta decode: base zs_map failed base=%lx blen=%u bcodec=%u len=%u\n",
++				   hdr.base_handle, hdr.base_len, hdr.base_codec, len);
+ 		return -EIO;
+ 	}
+ 	ret = memcomp_decompress_payload(bsrc, hdr.base_len, ctx->page,
+ 					 hdr.base_codec);
+ 	zs_unmap_object(memcomp_pools[0], hdr.base_handle);
+-	if (!ret) {
++	if (ret) {
++		atomic64_inc(&mc16_sddc_dec_base_decomp_fail);
++		pr_err_ratelimited("memcomp: sddc delta decode: base decompress failed ret=%d base=%lx blen=%u bcodec=%u len=%u\n",
++				   ret, hdr.base_handle, hdr.base_len,
++				   hdr.base_codec, len);
++	} else {
+ 		int n = crystal_lz4kd_decode_delta(
+ 			(const u8 *)src + sizeof(hdr),
+ 			ctx->page, ctx->page + PAGE_SIZE,
+ 			len - sizeof(hdr), PAGE_SIZE);
+ 
+-		if (n == PAGE_SIZE)
++		if (n == PAGE_SIZE) {
+ 			memcpy(dst, ctx->page + PAGE_SIZE, PAGE_SIZE);
+-		else
++		} else {
++			atomic64_inc(&mc16_sddc_dec_delta_fail);
++			pr_err_ratelimited("memcomp: sddc delta decode: lz4kd delta failed n=%d base=%lx blen=%u bcodec=%u len=%u\n",
++					   n, hdr.base_handle, hdr.base_len,
++					   hdr.base_codec, len);
+ 			ret = -EIO;
++		}
+ 	}
+ 	local_unlock(&memcomp_delta_ctxs.lock);
+ 	return ret;
+@@ -3328,8 +3356,12 @@
+ 	unsigned int decompressed_len;
+ 	int ret;
+ 
+-	if (compressed_len > PAGE_SIZE)
++	if (compressed_len > PAGE_SIZE) {
++		atomic64_inc(&mc16_sddc_dec_len_fail);
++		pr_err_ratelimited("memcomp: decode: len=%u > PAGE_SIZE codec=%u\n",
++				   compressed_len, codec);
+ 		return -EIO;
++	}
+ 
+ 	if (compressed_len == PAGE_SIZE) {
+ 		memcpy(dst, src, PAGE_SIZE);
+@@ -3346,10 +3378,18 @@
+ 					 &decompressed_len);
+ 	local_unlock(&memcomp_decomp_ctxs.lock);
+ 
+-	if (ret)
++	if (ret) {
++		atomic64_inc(&mc16_sddc_dec_codec_fail);
++		pr_err_ratelimited("memcomp: decode failed codec=%u len=%u ret=%d\n",
++				   codec, compressed_len, ret);
+ 		return ret;
+-	if (decompressed_len != PAGE_SIZE)
++	}
++	if (decompressed_len != PAGE_SIZE) {
++		atomic64_inc(&mc16_sddc_dec_len_fail);
++		pr_err_ratelimited("memcomp: decode len mismatch codec=%u len=%u out=%u\n",
++				   codec, compressed_len, decompressed_len);
+ 		return -EIO;
++	}
+ 	return 0;
+ }
+ 
+@@ -7857,6 +7897,12 @@
+ MC16_SDDC_COUNTER_ATTR(busy);
+ MC16_SDDC_COUNTER_ATTR(proof_failures);
+ MC16_SDDC_COUNTER_ATTR(slab_bytes);
++MC16_SDDC_COUNTER_ATTR(dec_hdr_fail);
++MC16_SDDC_COUNTER_ATTR(dec_base_map_fail);
++MC16_SDDC_COUNTER_ATTR(dec_base_decomp_fail);
++MC16_SDDC_COUNTER_ATTR(dec_delta_fail);
++MC16_SDDC_COUNTER_ATTR(dec_codec_fail);
++MC16_SDDC_COUNTER_ATTR(dec_len_fail);
+ 
+ static ssize_t sddc_index_bytes_show(struct kobject *kobj,
+ 				     struct kobj_attribute *attr, char *buf)
+@@ -7888,6 +7934,12 @@
+ 	&sddc_proof_failures_attr.attr,
+ 	&sddc_slab_bytes_attr.attr,
+ 	&sddc_index_bytes_attr.attr,
++	&sddc_dec_hdr_fail_attr.attr,
++	&sddc_dec_base_map_fail_attr.attr,
++	&sddc_dec_base_decomp_fail_attr.attr,
++	&sddc_dec_delta_fail_attr.attr,
++	&sddc_dec_codec_fail_attr.attr,
++	&sddc_dec_len_fail_attr.attr,
+ 	NULL,
+ };
+ 
+diff --git a/mm/memcomp/load.h b/mm/memcomp/load.h
+--- a/mm/memcomp/load.h
++++ b/mm/memcomp/load.h
+@@ -20,6 +20,8 @@
+ 		return -EINVAL;
+ 	mutex_lock(memcomp_lock_of(ref->token));
+ 	if (!mc16_view_locked(ref, &view) || !mc16_flags_valid(*view.flags)) {
++		pr_err_ratelimited("memcomp: load: bad view flags=%04x\n",
++				   mc16_view_locked(ref, &view) ? *view.flags : 0xffff);
+ 		ret = -EIO;
+ 		goto out;
+ 	}
+@@ -37,6 +39,8 @@
+ 		goto out;
+ 	}
+ 	if (!mc16_payload_length_decode(state, *view.length, &bytes)) {
++		pr_err_ratelimited("memcomp: load: bad length state=%u len=%u flags=%04x word=%lx\n",
++				   state, *view.length, *view.flags, *view.word);
+ 		ret = -EIO;
+ 		goto out;
+ 	}
+@@ -55,6 +59,8 @@
+ 		unsigned int codec;
+ 
+ 		if (!mc16_swap_decode(word, *view.length, &fields)) {
++			pr_err_ratelimited("memcomp: load: swap decode fail word=%lx len=%u flags=%04x\n",
++					   word, *view.length, *view.flags);
+ 			ret = -EIO;
+ 			goto out;
+ 		}
+@@ -81,12 +87,16 @@
+ 	}
+ #endif
+ 	if ((state != MC16_STORED && state != MC16_WRITEBACK) || !word) {
++		pr_err_ratelimited("memcomp: load: bad state=%u word=%lx flags=%04x\n",
++				   state, word, *view.flags);
+ 		ret = -EIO;
+ 		goto out;
+ 	}
+ 	/* Refresh and writeback cannot free this handle while T is held. */
+ 	src = zs_map_object(memcomp_pools[0], word, ZS_MM_RO);
+ 	if (!src) {
++		pr_err_ratelimited("memcomp: load: zs_map fail word=%lx flags=%04x\n",
++				   word, *view.flags);
+ 		ret = -EIO;
+ 		goto out;
+ 	}
