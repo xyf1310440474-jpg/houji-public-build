@@ -32,7 +32,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  /* zstd 压缩等级（1..3，默认 3）；sysfs zstd_level 可调 */
  static int memcomp_zstd_level = 3;
  static bool memcomp_codec_wait;
-@@ -2831,10 +2835,30 @@
+@@ -2831,10 +2835,26 @@
  	return ctx->driver;
  }
  
@@ -51,11 +51,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
 +#if defined(CONFIG_CRYPTO_LZ4)
 +	if (codec == MC16_CODEC_LZ4) {
 +		if (!ctx->lz4_tfm)
-+			ctx->lz4_tfm = crypto_alloc_comp("lz4", 0, 0);
-+		if (IS_ERR_OR_NULL(ctx->lz4_tfm)) {
-+			ctx->lz4_tfm = NULL;
 +			return -EOPNOTSUPP;
-+		}
 +		return crypto_comp_compress(ctx->lz4_tfm, src, src_len,
 +					    dst, dst_len);
 +	}
@@ -63,7 +59,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  #if IS_BUILTIN(CONFIG_CRYPTO_ZSTD) && defined(CONFIG_MEMCOMP)
  	if (ctx->zstd)
  		return zstd_encoder_compress(ctx->zstd, src, src_len, dst,
-@@ -2849,9 +2873,22 @@
+@@ -2849,9 +2869,18 @@
  }
  
  static int memcomp_decompress_ctx_run(struct memcomp_decomp_ctx *ctx,
@@ -74,11 +70,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
 +#if defined(CONFIG_CRYPTO_LZ4)
 +	if (codec == MC16_CODEC_LZ4) {
 +		if (!ctx->lz4_tfm)
-+			ctx->lz4_tfm = crypto_alloc_comp("lz4", 0, 0);
-+		if (IS_ERR_OR_NULL(ctx->lz4_tfm)) {
-+			ctx->lz4_tfm = NULL;
 +			return -EOPNOTSUPP;
-+		}
 +		return crypto_comp_decompress(ctx->lz4_tfm, src,
 +					      compressed_len, dst, dst_len);
 +	}
@@ -86,7 +78,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  #if IS_BUILTIN(CONFIG_CRYPTO_ZSTD) && defined(CONFIG_MEMCOMP)
  	if (ctx->zstd)
  		return zstd_decoder_decompress(ctx->zstd, src, compressed_len,
-@@ -2863,7 +2900,7 @@
+@@ -2863,7 +2892,7 @@
  
  static int memcomp_decompress_payload(const void *src,
  				      unsigned int compressed_len,
@@ -95,7 +87,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  {
  	struct memcomp_decomp_ctx *decomp_ctx;
  	unsigned int decompressed_len;
-@@ -2880,8 +2917,8 @@
+@@ -2880,8 +2909,8 @@
  	local_lock(&memcomp_decomp_ctxs.lock);
  	decomp_ctx = this_cpu_ptr(&memcomp_decomp_ctxs);
  	decompressed_len = PAGE_SIZE;
@@ -106,7 +98,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  	local_unlock(&memcomp_decomp_ctxs.lock);
  
  	if (ret)
-@@ -3693,7 +3730,8 @@
+@@ -3693,7 +3722,8 @@
  				   unsigned int *length,
  				   unsigned long *handle, u8 *pool_idx,
  				   bool allow_provisional_raw,
@@ -116,7 +108,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  {
  	struct memcomp_compress_timing_stamp compress_timing;
  	struct memcomp_direct_staging *staging = NULL;
-@@ -3734,8 +3772,8 @@
+@@ -3734,8 +3764,8 @@
  	ctx->kunit_compress_error = 0;
  	if (!ret)
  #endif
@@ -127,7 +119,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  	ret = memcomp_compress_result(ret, &dst_len, src_len);
  	if (!ret)
  		raw_reason = memcomp_payload_raw_reason(dst_len, src_len,
-@@ -3781,8 +3819,11 @@
+@@ -3781,8 +3811,11 @@
  						    allow_slow, store);
  		memcomp_ctx_timing_phase_end(timing, timing_start,
  					     &timing->timing_zs_ns);
@@ -140,7 +132,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		return ret;
  	}
  
-@@ -3807,8 +3848,11 @@
+@@ -3807,8 +3840,11 @@
  						    store);
  		memcomp_ctx_timing_phase_end(timing, timing_start,
  					     &timing->timing_zs_ns);
@@ -153,7 +145,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		return ret;
  	}
  
-@@ -3818,6 +3862,9 @@
+@@ -3818,6 +3854,9 @@
  
  	*length = dst_len;
  	*pool_idx = target;
@@ -163,7 +155,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  	return 0;
  }
  
-@@ -3827,16 +3874,20 @@
+@@ -3827,16 +3866,20 @@
  				   unsigned int *length,
  				   unsigned long *handle, u8 *pool_idx,
  				   bool allow_provisional_raw,
@@ -186,7 +178,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  }
  
  static int memcomp_prepare_payload(const void *src, unsigned int src_len,
-@@ -3844,7 +3895,8 @@
+@@ -3844,7 +3887,8 @@
  				       unsigned long *handle,
  				       u8 *pool_idx,
  				       enum memcomp_payload_mode mode,
@@ -196,7 +188,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  {
  	struct memcomp_reclaim_ctx *ctx;
  	int ret;
-@@ -3852,6 +3904,8 @@
+@@ -3852,6 +3896,8 @@
  	/* Same-filled shmem pages do not need a compression workspace. */
  	if (page_same_filled(src, handle)) {
  		*length = 0;
@@ -205,7 +197,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		return 0;
  	}
  
-@@ -3860,7 +3914,8 @@
+@@ -3860,7 +3906,8 @@
  		return -EBUSY;
  	ret = memcomp_prepare_nonuniform_locked(&ctx, src, src_len, length,
  					     handle, pool_idx,
@@ -215,7 +207,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  	WARN_ON_ONCE(!ctx);
  	memcomp_put_comp_ctx(ctx);
  	return ret;
-@@ -4236,7 +4291,7 @@
+@@ -4236,7 +4283,7 @@
  
  static int memcomp_decode_slot(const void *slot, bool packed,
  			       unsigned int off, unsigned int length,
@@ -224,7 +216,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  {
  	if (!packed) {
  		memcpy(dst, slot, PAGE_SIZE);
-@@ -4244,7 +4299,7 @@
+@@ -4244,7 +4291,7 @@
  	}
  	if (!length || length >= PAGE_SIZE || off > PAGE_SIZE - length)
  		return -EIO;
@@ -233,7 +225,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  }
  
  /*
-@@ -4266,7 +4321,7 @@
+@@ -4266,7 +4313,7 @@
   */
  static int memcomp_read_swapped_page(swp_entry_t swap, bool packed,
  				     unsigned int off, unsigned int length,
@@ -242,7 +234,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  {
  	struct folio *folio;
  	struct page *page;
-@@ -4303,7 +4358,7 @@
+@@ -4303,7 +4350,7 @@
  		memcomp_debug_inc(&memcomp_swapped_read_cached);
  
  	src = kmap_local_folio(folio, 0);
@@ -251,7 +243,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  	kunmap_local(src);
  	if (ret)
  		memcomp_debug_inc(&memcomp_swapped_read_error);
-@@ -4528,7 +4583,7 @@
+@@ -4528,7 +4575,7 @@
  /* The slot image as it is on the device; the caller decodes it. */
  static int memcomp_swapoff_read_page(swp_entry_t swap, void *dst)
  {
@@ -260,7 +252,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  					     GFP_HIGHUSER_MOVABLE | __GFP_NOWARN);
  }
  
-@@ -4543,7 +4598,7 @@
+@@ -4543,7 +4590,7 @@
  	ret = memcomp_prepare_payload(src, PAGE_SIZE, length, handle,
  				      pool_idx,
  					  MEMCOMP_PAYLOAD_MUST_SUCCEED,
@@ -269,7 +261,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  	if (!ret)
  		return 0;
  
-@@ -4686,7 +4741,7 @@
+@@ -4686,7 +4733,7 @@
  /* No direct reclaim for a page that exists only to tidy the device. */
  static int memcomp_defrag_read_page(swp_entry_t swap, void *dst)
  {
@@ -278,7 +270,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  					     GFP_NOWAIT | __GFP_NOWARN);
  }
  
-@@ -5300,6 +5355,10 @@
+@@ -5300,6 +5347,10 @@
  			ctx->zstd = NULL;
  		}
  #endif
@@ -289,7 +281,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		if (ctx->tfm) {
  			crypto_free_comp(ctx->tfm);
  			ctx->tfm = NULL;
-@@ -5335,6 +5394,10 @@
+@@ -5335,6 +5386,10 @@
  			ctx->zstd = NULL;
  		}
  #endif
@@ -300,7 +292,31 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		if (ctx->tfm) {
  			crypto_free_comp(ctx->tfm);
  			ctx->tfm = NULL;
-@@ -7669,6 +7732,26 @@
+@@ -5424,6 +5479,11 @@
+ 			ctx->driver = crypto_tfm_alg_driver_name(
+ 				crypto_comp_tfm(ctx->tfm));
+ 		}
++#if defined(CONFIG_CRYPTO_LZ4)
++		ctx->lz4_tfm = crypto_alloc_comp("lz4", 0, 0);
++		if (IS_ERR(ctx->lz4_tfm))
++			ctx->lz4_tfm = NULL;
++#endif
+ 		ctx->dst = kmalloc(MEMCOMP_MAX_COMPRESSED_SIZE,
+ 				   GFP_KERNEL);
+ 		if (!ctx->dst) {
+@@ -5501,6 +5561,11 @@
+ 			ctx->tfm = NULL;
+ 			goto err_decomp;
+ 		}
++#if defined(CONFIG_CRYPTO_LZ4)
++		ctx->lz4_tfm = crypto_alloc_comp("lz4", 0, 0);
++		if (IS_ERR(ctx->lz4_tfm))
++			ctx->lz4_tfm = NULL;
++#endif
+ 		ctx->driver = crypto_tfm_alg_driver_name(
+ 			crypto_comp_tfm(ctx->tfm));
+ 	}
+@@ -7669,6 +7734,26 @@
  
  static struct kobj_attribute zstd_level_attr = __ATTR_RW(zstd_level);
  
@@ -327,7 +343,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  static ssize_t zms_enabled_show(struct kobject *kobj,
  				struct kobj_attribute *attr, char *buf)
  {
-@@ -7774,6 +7857,7 @@
+@@ -7774,6 +7859,7 @@
  	&compressor_attr.attr,
  	&boot_compressor_attr.attr,
  	&zstd_level_attr.attr,
