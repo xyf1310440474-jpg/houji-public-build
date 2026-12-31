@@ -24,7 +24,7 @@ print(json.dumps({
   "tag_name": tag,
   "name": "memcomp 实验版（boot.img + vendor_boot.img 单包）",
   "prerelease": True,
-  "body": "memcomp 内核（参考 devil966 方案，17 补丁 + MODULE_SIG_PROTECT 关闭）。刷这一个 AnyKernel3 zip 会同时更新 boot（memcomp 内核）+ vendor_boot（已删 zram/zsmalloc.ko）。仅限同基线(houji 16012876)、bootloader 已解锁、已备份原厂 boot/vendor_boot 的设备使用。"
+  "body": "memcomp 内核（0001~0036 补丁：nakixii 底座 + Pulse tiered + 7.3/7.4 回移 + Zstd1.6 + perf；MODULE_SIG_PROTECT 关闭）。单刷 boot（vendor_boot 不动，内核对 zram/zsmalloc 返回 -EEXIST）。仅限同基线(houji 16012876)、bootloader 已解锁、已备份原厂 boot 的设备使用。"
 }))
 PY
 )"

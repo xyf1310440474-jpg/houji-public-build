@@ -142,6 +142,16 @@ memcomp_zms_set() {
     log perf "memcomp: zms enabled -> $1"
     return 0
 }
+memcomp_zms_limit_set() {
+    # $1=节点名(daily_limit_mb|lifetime_limit_mb) $2=MB 值(0=无限额)
+    is_num "$2" 2>/dev/null || return 2
+    [ -w "$MC_ROOT/zms/$1" ] || return 2
+    printf '%s' "$2" > "$MC_ROOT/zms/$1" 2>/dev/null || return 1
+    _v=""; IFS= read -r _v < "$MC_ROOT/zms/$1" 2>/dev/null
+    [ "$_v" = "$2" ] || return 1
+    log perf "memcomp: zms $1 -> $2"
+    return 0
+}
 
 # 开机/应用配置时按 config.conf 套用 memcomp 开关
 memcomp_apply_conf() {
@@ -152,6 +162,11 @@ memcomp_apply_conf() {
     memcomp_zstd_level_set "$(cfg MEMCOMP_ZSTD_LEVEL 2)" 2>/dev/null || true
     _mz=$(cfg MEMCOMP_ZMS 1)
     [ "$_mz" = default ] || memcomp_zms_set "$_mz" 2>/dev/null || true
+    # ZMS 写回限额（0=无限额；仅在节点存在时写，旧内核无此节点则跳过）
+    _md=$(cfg MEMCOMP_ZMS_DAILY_LIMIT_MB 0)
+    memcomp_zms_limit_set daily_limit_mb "$_md" 2>/dev/null || true
+    _ml=$(cfg MEMCOMP_ZMS_LIFETIME_LIMIT_MB 0)
+    memcomp_zms_limit_set lifetime_limit_mb "$_ml" 2>/dev/null || true
     return 0
 }
 

@@ -1471,9 +1471,15 @@ jobs:
           set -euo pipefail
           MC="$MEMCOMP_PATCHES"
           COMMON="$KERNEL_ROOT/common"
-          echo "==== memcomp 集成（参考 devil966 17 补丁方案）===="
+          echo "==== memcomp 集成（0001~0036 补丁，分 5 组）===="
 
-          # ---- 1. 按文件名序 apply 17 个补丁 ----
+          # ---- 1. 按文件名序 apply 补丁 ----
+          # 分组语义（编号连续无跳号，find|sort 即正确顺序）：
+          #   0001~0017 nakixii memcomp 6.1 移植底座
+          #   0018~0020 Pulse 底座 + zstd_level/ZMS + tiered(直接LZ4/后台ZSTD)
+          #   0021~0022 性能(ADIOS 调度 / F2FS ATGC)
+          #   0023~0031 Linux 7.3/7.4 回移(MGLRU/zsmalloc/F2FS/futex/uclamp/ROCCET)
+          #   0032~0036 Zstd v1.6.0 回移 + 4 个 perf 补丁
           # 注意：本构建链 memcomp 在 SUSFS 之后应用，SUSFS 已改过 mm/memory.c 与 fs/proc/task_mmu.c
           # 的 include 区，故用 patch -F3（允许 fuzz 3，本地实测 memory.c include 需 fuzz 2 才能过）；
           # git apply 严格模式不接受 fuzz，会误报失败。真冲突会留 .rej，下面统一检测并 fail（不静默）。
@@ -1496,7 +1502,7 @@ jobs:
             find "$COMMON" -type f -name '*.rej' -print
             exit 1
           fi
-          echo "[+] 17 补丁全部 apply 成功（无 .rej）"
+          echo "[+] ${#patches[@]} 个补丁全部 apply 成功（无 .rej）"
 
           # ---- 2. 配置 gki_defconfig（对齐参考 configure_memcomp.sh）----
           CFG="$COMMON/arch/arm64/configs/gki_defconfig"
@@ -1540,7 +1546,7 @@ jobs:
             echo "::warning::kernel/module/main.c 不存在，跳过短路弃载"
           fi
 
-          echo "[+] memcomp 集成完成（0001~0041 补丁 + 配置 + modules.bzl + -EEXIST 短路弃载）"
+          echo "[+] memcomp 集成完成（0001~0036 补丁 + 配置 + modules.bzl + -EEXIST 短路弃载）"
 
       - name: 添加 BBG 基带保护补丁
         if: inputs.use_bbg
@@ -1711,12 +1717,8 @@ jobs:
           done
           set_config CONFIG_IP_SET_MAX 65534
 
-          # TCP 拥塞控制算法：默认全开（17 经典 + BBR3 + ROCCET，按 Kconfig 是否存在逐项写）
-          for cfg in TCP_CONG_ADVANCED TCP_CONG_BBR TCP_CONG_CUBIC \
-            TCP_CONG_BIC TCP_CONG_WESTWOOD TCP_CONG_HTCP TCP_CONG_HSTCP \
-            TCP_CONG_HYBLA TCP_CONG_VEGAS TCP_CONG_NV TCP_CONG_SCALABLE \
-            TCP_CONG_LP TCP_CONG_VENO TCP_CONG_YEAH TCP_CONG_ILLINOIS \
-            TCP_CONG_DCTCP TCP_CONG_CDG; do
+          # TCP 拥塞控制算法：精简到 bbr3(默认)+bbr+cubic+westwood（+ROCCET 单独判断）
+          for cfg in TCP_CONG_ADVANCED TCP_CONG_BBR TCP_CONG_CUBIC TCP_CONG_WESTWOOD; do
             set_config "CONFIG_$cfg" y
           done
           if [ -n "$BBR3_PATCH" ]; then
@@ -2287,6 +2289,16 @@ jobs:
           DRIFTED=$(wc -l < /tmp/drift.tsv)
           echo "[*] 内置 zsmalloc 导出符号："
           grep -E '^zs_(create_pool|destroy_pool|malloc|free|map_object|unmap_object|obj_write|compact_slice)\t' /tmp/ours.tsv || true
+          # 边界补齐：join 只比对「两边都有」的符号，ours-only（Pulse memcomp 新增导出）
+          # 会被静默忽略。这里单独列出，人工确认无害；避免门禁白过。
+          LC_ALL=C join -t $'\t' -a 1 -1 1 -2 1 /tmp/ours.tsv /tmp/stock.tsv \
+            | awk -F'\t' 'NF==1 {print $1}' | LC_ALL=C sort -u > /tmp/ours_only.tsv || true
+          OURS_ONLY=$(wc -l < /tmp/ours_only.tsv)
+          echo "[*] ours-only 符号（stock 无，需人工确认）：${OURS_ONLY} 个"
+          if [ "${OURS_ONLY}" -gt 0 ]; then
+            echo "::warning::${OURS_ONLY} 个 ours-only 符号（Pulse memcomp 新增导出，非 KMI 漂移）："
+            head -n 40 /tmp/ours_only.tsv || true
+          fi
           echo "[*] ABI Gate: compared ${COMPARED} stock GKI symbols, drifted = ${DRIFTED}"
           if [ "${DRIFTED}" -gt 0 ]; then
             echo "::error::${DRIFTED} 个 KMI 符号 CRC 相对 stock GKI ABI 漂移，拒绝打包："
