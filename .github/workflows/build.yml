@@ -1513,6 +1513,8 @@ jobs:
             echo 'CONFIG_ZSMALLOC=y'
             echo 'CONFIG_MEMCOMP=y'
             echo 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="zstd"'
+            echo 'CONFIG_MEMCOMP_DEBUG_STATS=y'
+            echo 'CONFIG_MEMCOMP_PROACTIVE_CONTROLLER=y'
             echo 'CONFIG_CRYPTO_ZSTD=y'
             echo 'CONFIG_ZSTD_COMPRESS=y'
             echo 'CONFIG_ZSTD_DECOMPRESS=y'
