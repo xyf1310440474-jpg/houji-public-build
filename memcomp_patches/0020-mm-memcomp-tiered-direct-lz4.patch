@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Eta <eta@local>
-Date: Thu, 31 Dec 2026 00:00:00 +0000
+Date: Fri, 1 Jan 2027 00:00:00 +0000
 Subject: [PATCH 20/20] mm/memcomp: tiered direct-reclaim LZ4 / background ZSTD on Pulse base
 
 ---
@@ -32,15 +32,19 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  /* zstd 压缩等级（1..3，默认 3）；sysfs zstd_level 可调 */
  static int memcomp_zstd_level = 3;
  static bool memcomp_codec_wait;
-@@ -2831,10 +2835,26 @@
+@@ -2831,10 +2835,30 @@
  	return ctx->driver;
  }
  
 +static unsigned int memcomp_store_codec(bool background)
 +{
++#if defined(CONFIG_CRYPTO_LZ4)
 +	return READ_ONCE(memcomp_tiered_enabled) ?
 +		(background ? MC16_CODEC_ZSTD : MC16_CODEC_LZ4) :
 +		MC16_CODEC_ZSTD;
++#else
++	return MC16_CODEC_ZSTD;
++#endif
 +}
 +
  static int memcomp_compress_ctx_run(struct memcomp_reclaim_ctx *ctx,
@@ -59,7 +63,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  #if IS_BUILTIN(CONFIG_CRYPTO_ZSTD) && defined(CONFIG_MEMCOMP)
  	if (ctx->zstd)
  		return zstd_encoder_compress(ctx->zstd, src, src_len, dst,
-@@ -2849,9 +2869,18 @@
+@@ -2849,9 +2873,18 @@
  }
  
  static int memcomp_decompress_ctx_run(struct memcomp_decomp_ctx *ctx,
@@ -78,7 +82,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  #if IS_BUILTIN(CONFIG_CRYPTO_ZSTD) && defined(CONFIG_MEMCOMP)
  	if (ctx->zstd)
  		return zstd_decoder_decompress(ctx->zstd, src, compressed_len,
-@@ -2863,7 +2892,7 @@
+@@ -2863,7 +2896,7 @@
  
  static int memcomp_decompress_payload(const void *src,
  				      unsigned int compressed_len,
@@ -87,7 +91,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  {
  	struct memcomp_decomp_ctx *decomp_ctx;
  	unsigned int decompressed_len;
-@@ -2880,8 +2909,8 @@
+@@ -2880,14 +2913,20 @@
  	local_lock(&memcomp_decomp_ctxs.lock);
  	decomp_ctx = this_cpu_ptr(&memcomp_decomp_ctxs);
  	decompressed_len = PAGE_SIZE;
@@ -97,8 +101,22 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
 +					 compressed_len, dst, &decompressed_len);
  	local_unlock(&memcomp_decomp_ctxs.lock);
  
- 	if (ret)
-@@ -3693,7 +3722,8 @@
+-	if (ret)
++	if (ret) {
++		pr_err_ratelimited("memcomp: decode failed codec=%u len=%u ret=%d\n",
++				   codec, compressed_len, ret);
+ 		return ret;
+-	if (decompressed_len != PAGE_SIZE)
++	}
++	if (decompressed_len != PAGE_SIZE) {
++		pr_err_ratelimited("memcomp: decode len mismatch codec=%u len=%u out=%u\n",
++				   codec, compressed_len, decompressed_len);
+ 		return -EIO;
++	}
+ 	return 0;
+ }
+ 
+@@ -3693,7 +3732,8 @@
  				   unsigned int *length,
  				   unsigned long *handle, u8 *pool_idx,
  				   bool allow_provisional_raw,
@@ -108,7 +126,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  {
  	struct memcomp_compress_timing_stamp compress_timing;
  	struct memcomp_direct_staging *staging = NULL;
-@@ -3734,8 +3764,8 @@
+@@ -3734,8 +3774,8 @@
  	ctx->kunit_compress_error = 0;
  	if (!ret)
  #endif
@@ -119,7 +137,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  	ret = memcomp_compress_result(ret, &dst_len, src_len);
  	if (!ret)
  		raw_reason = memcomp_payload_raw_reason(dst_len, src_len,
-@@ -3781,8 +3811,11 @@
+@@ -3781,8 +3821,11 @@
  						    allow_slow, store);
  		memcomp_ctx_timing_phase_end(timing, timing_start,
  					     &timing->timing_zs_ns);
@@ -132,7 +150,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		return ret;
  	}
  
-@@ -3807,8 +3840,11 @@
+@@ -3807,8 +3850,11 @@
  						    store);
  		memcomp_ctx_timing_phase_end(timing, timing_start,
  					     &timing->timing_zs_ns);
@@ -145,7 +163,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		return ret;
  	}
  
-@@ -3818,6 +3854,9 @@
+@@ -3818,6 +3864,9 @@
  
  	*length = dst_len;
  	*pool_idx = target;
@@ -155,7 +173,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  	return 0;
  }
  
-@@ -3827,16 +3866,20 @@
+@@ -3827,16 +3876,20 @@
  				   unsigned int *length,
  				   unsigned long *handle, u8 *pool_idx,
  				   bool allow_provisional_raw,
@@ -178,7 +196,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  }
  
  static int memcomp_prepare_payload(const void *src, unsigned int src_len,
-@@ -3844,7 +3887,8 @@
+@@ -3844,7 +3897,8 @@
  				       unsigned long *handle,
  				       u8 *pool_idx,
  				       enum memcomp_payload_mode mode,
@@ -188,7 +206,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  {
  	struct memcomp_reclaim_ctx *ctx;
  	int ret;
-@@ -3852,6 +3896,8 @@
+@@ -3852,6 +3906,8 @@
  	/* Same-filled shmem pages do not need a compression workspace. */
  	if (page_same_filled(src, handle)) {
  		*length = 0;
@@ -197,7 +215,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		return 0;
  	}
  
-@@ -3860,7 +3906,8 @@
+@@ -3860,7 +3916,8 @@
  		return -EBUSY;
  	ret = memcomp_prepare_nonuniform_locked(&ctx, src, src_len, length,
  					     handle, pool_idx,
@@ -207,7 +225,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  	WARN_ON_ONCE(!ctx);
  	memcomp_put_comp_ctx(ctx);
  	return ret;
-@@ -4236,7 +4283,7 @@
+@@ -4236,7 +4293,7 @@
  
  static int memcomp_decode_slot(const void *slot, bool packed,
  			       unsigned int off, unsigned int length,
@@ -216,7 +234,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  {
  	if (!packed) {
  		memcpy(dst, slot, PAGE_SIZE);
-@@ -4244,7 +4291,7 @@
+@@ -4244,7 +4301,7 @@
  	}
  	if (!length || length >= PAGE_SIZE || off > PAGE_SIZE - length)
  		return -EIO;
@@ -225,7 +243,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  }
  
  /*
-@@ -4266,7 +4313,7 @@
+@@ -4266,7 +4323,7 @@
   */
  static int memcomp_read_swapped_page(swp_entry_t swap, bool packed,
  				     unsigned int off, unsigned int length,
@@ -234,7 +252,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  {
  	struct folio *folio;
  	struct page *page;
-@@ -4303,7 +4350,7 @@
+@@ -4303,7 +4360,7 @@
  		memcomp_debug_inc(&memcomp_swapped_read_cached);
  
  	src = kmap_local_folio(folio, 0);
@@ -243,7 +261,17 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  	kunmap_local(src);
  	if (ret)
  		memcomp_debug_inc(&memcomp_swapped_read_error);
-@@ -4528,7 +4575,7 @@
+@@ -4508,7 +4565,8 @@
+ struct memcomp_swapoff_ops {
+ 	int (*read_page)(swp_entry_t swap, void *dst);
+ 	int (*alloc_payload)(const void *src, unsigned int *length,
+-			     unsigned long *handle, u8 *pool_idx, void *ctx);
++			     unsigned long *handle, u8 *pool_idx, u8 *codec,
++			     void *ctx);
+ 	void (*free_payload)(u8 pool_idx, unsigned long handle, void *ctx);
+ 	bool (*interrupted)(void *ctx);
+ 	void *ctx;
+@@ -4528,27 +4586,32 @@
  /* The slot image as it is on the device; the caller decodes it. */
  static int memcomp_swapoff_read_page(swp_entry_t swap, void *dst)
  {
@@ -252,16 +280,34 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  					     GFP_HIGHUSER_MOVABLE | __GFP_NOWARN);
  }
  
-@@ -4543,7 +4590,7 @@
+ static int memcomp_swapoff_alloc_payload(const void *src,
+ 					 unsigned int *length,
+ 					     unsigned long *handle,
+-					     u8 *pool_idx, void *ctx)
++					     u8 *pool_idx, u8 *codec,
++					     void *ctx)
+ {
+ 	int ret;
+ 
+ 	*pool_idx = 0;
++	if (codec)
++		*codec = MC16_CODEC_ZSTD;
  	ret = memcomp_prepare_payload(src, PAGE_SIZE, length, handle,
  				      pool_idx,
  					  MEMCOMP_PAYLOAD_MUST_SUCCEED,
 -					  true);
-+					  true, NULL);
++					  true, codec);
  	if (!ret)
  		return 0;
  
-@@ -4686,7 +4733,7 @@
+ 	/* No context or no fit: keep the page raw rather than fail. */
+ 	*pool_idx = memcomp_select_pool_idx();
++	if (codec)
++		*codec = MC16_CODEC_ZSTD;
+ 	return memcomp_alloc_raw_payload(*pool_idx, src, PAGE_SIZE, length,
+ 					     handle, true, NULL);
+ }
+@@ -4686,7 +4749,7 @@
  /* No direct reclaim for a page that exists only to tidy the device. */
  static int memcomp_defrag_read_page(swp_entry_t swap, void *dst)
  {
@@ -270,7 +316,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  					     GFP_NOWAIT | __GFP_NOWARN);
  }
  
-@@ -5300,6 +5347,10 @@
+@@ -5300,6 +5363,10 @@
  			ctx->zstd = NULL;
  		}
  #endif
@@ -281,7 +327,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		if (ctx->tfm) {
  			crypto_free_comp(ctx->tfm);
  			ctx->tfm = NULL;
-@@ -5335,6 +5386,10 @@
+@@ -5335,6 +5402,10 @@
  			ctx->zstd = NULL;
  		}
  #endif
@@ -292,7 +338,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		if (ctx->tfm) {
  			crypto_free_comp(ctx->tfm);
  			ctx->tfm = NULL;
-@@ -5424,6 +5479,11 @@
+@@ -5424,6 +5495,11 @@
  			ctx->driver = crypto_tfm_alg_driver_name(
  				crypto_comp_tfm(ctx->tfm));
  		}
@@ -304,19 +350,37 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  		ctx->dst = kmalloc(MEMCOMP_MAX_COMPRESSED_SIZE,
  				   GFP_KERNEL);
  		if (!ctx->dst) {
-@@ -5501,6 +5561,11 @@
- 			ctx->tfm = NULL;
- 			goto err_decomp;
- 		}
+@@ -5433,6 +5509,10 @@
+ 				ctx->zstd = NULL;
+ 			}
+ #endif
++			if (ctx->lz4_tfm) {
++				crypto_free_comp(ctx->lz4_tfm);
++				ctx->lz4_tfm = NULL;
++			}
+ 			if (ctx->tfm) {
+ 				crypto_free_comp(ctx->tfm);
+ 				ctx->tfm = NULL;
+@@ -5492,8 +5572,17 @@
+ 				goto err_decomp;
+ 			}
+ 			ctx->driver = "zstd-generic";
++		}
++#endif
 +#if defined(CONFIG_CRYPTO_LZ4)
++		/* 每个解压上下文都要有 lz4 tfm（tiered：直接回收页可能是 LZ4） */
 +		ctx->lz4_tfm = crypto_alloc_comp("lz4", 0, 0);
 +		if (IS_ERR(ctx->lz4_tfm))
 +			ctx->lz4_tfm = NULL;
 +#endif
- 		ctx->driver = crypto_tfm_alg_driver_name(
- 			crypto_comp_tfm(ctx->tfm));
- 	}
-@@ -7669,6 +7734,26 @@
++#if IS_BUILTIN(CONFIG_CRYPTO_ZSTD) && defined(CONFIG_MEMCOMP)
++		if (memcomp_use_internal_zstd())
+ 			continue;
+-		}
+ #endif
+ 		ctx->tfm = crypto_alloc_comp(memcomp_compressor, 0, 0);
+ 		if (IS_ERR(ctx->tfm)) {
+@@ -7669,6 +7758,26 @@
  
  static struct kobj_attribute zstd_level_attr = __ATTR_RW(zstd_level);
  
@@ -343,7 +407,7 @@ diff --git a/mm/memcomp.c b/mm/memcomp.c
  static ssize_t zms_enabled_show(struct kobject *kobj,
  				struct kobj_attribute *attr, char *buf)
  {
-@@ -7774,6 +7859,7 @@
+@@ -7774,6 +7883,7 @@
  	&compressor_attr.attr,
  	&boot_compressor_attr.attr,
  	&zstd_level_attr.attr,
@@ -406,6 +470,34 @@ diff --git a/mm/memcomp/cache_store.h b/mm/memcomp/cache_store.h
  	ret = mc16_reserve_cache_id(objcg, owner_id, folio_nid(account),
  				    &payload, 1, out);
  	if (ret) {
+diff --git a/mm/memcomp/defrag.h b/mm/memcomp/defrag.h
+--- a/mm/memcomp/defrag.h
++++ b/mm/memcomp/defrag.h
+@@ -59,6 +59,7 @@
+ 	swp_entry_t swap;
+ 	u64 word;
+ 	u16 length;
++	unsigned int codec;
+ 	void *buf;
+ 	int ret;
+ 
+@@ -74,6 +75,7 @@
+ 		goto unlock;
+ 	word = *view.word;
+ 	length = *view.length;
++	codec = mc16_flags_codec(*view.flags);
+ 	if (!mc16_swap_decode(word, length, &fields)) {
+ 		ret = -EIO;
+ 		goto unlock;
+@@ -102,6 +104,8 @@
+ 		ret = mc16_defrag_copy_payload(buf + fields.byte_offset,
+ 					       fields.length, &payload);
+ 	kfree(buf);
++	if (!ret)
++		payload.codec = codec;
+ 	if (ret)
+ 		goto abort;
+ 	ret = mc16_swapoff_commit(ref, word, length, &payload,
 diff --git a/mm/memcomp/format.h b/mm/memcomp/format.h
 --- a/mm/memcomp/format.h
 +++ b/mm/memcomp/format.h
@@ -547,7 +639,18 @@ diff --git a/mm/memcomp/storage.h b/mm/memcomp/storage.h
 diff --git a/mm/memcomp/swapoff.h b/mm/memcomp/swapoff.h
 --- a/mm/memcomp/swapoff.h
 +++ b/mm/memcomp/swapoff.h
-@@ -89,6 +89,7 @@
+@@ -50,7 +50,9 @@
+ 		};
+ 		*view.word = payload->word;
+ 		*view.length = length;
+-		*view.flags = (*view.flags & ~MC16_STATE_MASK) | state;
++		*view.flags = mc16_flags_set_codec(
++			(*view.flags & ~MC16_STATE_MASK) | state,
++			payload->codec);
+ 		if (view.member)
+ 			view.member->payload_charge = charged;
+ 		mc16_payload_account(MC16_SWAPPED, old.length, state, payload->bytes);
+@@ -89,10 +91,12 @@
  	struct mc16_view view;
  	unsigned long handle = 0;
  	unsigned int bytes = 0;
@@ -555,7 +658,12 @@ diff --git a/mm/memcomp/swapoff.h b/mm/memcomp/swapoff.h
  	swp_entry_t swap;
  	u64 word;
  	u16 length;
-@@ -111,6 +112,7 @@
+ 	u8 pool = 0;
++	u8 codec = MC16_CODEC_ZSTD;
+ 	void *buf;
+ 	int ret;
+ 
+@@ -111,6 +115,7 @@
  	}
  	word = *view.word;
  	length = *view.length;
@@ -563,7 +671,7 @@ diff --git a/mm/memcomp/swapoff.h b/mm/memcomp/swapoff.h
  	if (!mc16_swap_decode(word, length, &fields)) {
  		ret = -EIO;
  		goto out_unlock;
-@@ -147,7 +149,7 @@
+@@ -147,7 +152,7 @@
  		void *page = kmalloc(PAGE_SIZE, GFP_NOFS | __GFP_NOWARN);
  
  		ret = page ? memcomp_decode_slot(buf, true, fields.byte_offset,
@@ -572,6 +680,21 @@ diff --git a/mm/memcomp/swapoff.h b/mm/memcomp/swapoff.h
  		kfree(buf);
  		buf = page;
  		if (ret) {
+@@ -155,11 +160,12 @@
+ 			goto out_failed;
+ 		}
+ 	}
+-	ret = ops->alloc_payload(buf, &bytes, &handle, &pool, ops->ctx);
++	ret = ops->alloc_payload(buf, &bytes, &handle, &pool, &codec, ops->ctx);
+ 	kfree(buf);
+ 	if (ret)
+ 		goto out_failed;
+-	payload = (struct mc16_payload) { .word = handle, .bytes = bytes };
++	payload = (struct mc16_payload) { .word = handle, .bytes = bytes,
++					  .codec = codec };
+ 	ret = pool ? -EINVAL :
+ 		mc16_swapoff_commit(ref, word, length, &payload,
+ 				    GFP_NOIO | __GFP_NOWARN, &tail);
 diff --git a/mm/memcomp/writeback.h b/mm/memcomp/writeback.h
 --- a/mm/memcomp/writeback.h
 +++ b/mm/memcomp/writeback.h
