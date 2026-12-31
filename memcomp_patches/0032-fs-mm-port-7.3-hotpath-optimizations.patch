@@ -1,0 +1,192 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Mon, 29 Dec 2026 14:15:00 +0800
+Subject: [PATCH] fs, mm: port 7.3 epoll, COW, filemap, swap and F2FS hotpath updates
+
+Backport six KMI-neutral upstream optimizations present in Linux 7.3 without
+touching any header files:
+- f797d7b64eb4 (eventpoll: compute timer slack lazily in ep_poll())
+- 8d596d8b81ef (mm: avoid unnecessary lru drain for wp_can_reuse_anon_folio())
+- e1c345582c97 (mm/filemap: reduce unnecessary xarray lookups when read cached pages)
+- a4519e5b648a (mm/swap_state: remove unnecessary lru_add_drain() from readahead)
+- 7ec199117c32 (f2fs: flush plug periodically during GC to maximize readahead effect)
+- 7173538c41d6 (f2fs: avoid unnecessary shrink in f2fs_shrink_scan())
+
+---
+diff --git a/fs/eventpoll.c b/fs/eventpoll.c
+index 91fab2262f05d483c58030a588c82f3e42058f95..ce809f2233526e5ffdadfa94e9ece32a349c9681 100644
+--- a/fs/eventpoll.c
++++ b/fs/eventpoll.c
+@@ -1908,7 +1908,6 @@ static int ep_poll(struct eventpoll *ep, struct epoll_event __user *events,
+ 	lockdep_assert_irqs_enabled();
+ 
+ 	if (timeout && (timeout->tv_sec | timeout->tv_nsec)) {
+-		slack = select_estimate_accuracy(timeout);
+ 		to = &expires;
+ 		*to = timespec64_to_ktime(*timeout);
+ 	} else if (timeout) {
+@@ -1992,9 +1991,12 @@ static int ep_poll(struct eventpoll *ep, struct epoll_event __user *events,
+ 
+ 		write_unlock_irq(&ep->lock);
+ 
+-		if (!eavail)
++		if (!eavail) {
++			if (to)
++				slack = select_estimate_accuracy(timeout);
+ 			timed_out = !schedule_hrtimeout_range(to, slack,
+ 							      HRTIMER_MODE_ABS);
++		}
+ 		__set_current_state(TASK_RUNNING);
+ 
+ 		/*
+diff --git a/fs/f2fs/gc.c b/fs/f2fs/gc.c
+index e5e20b7c6093866606d568038d8a6d48aa84de02..8475a61d171c1930f4cc97a022382090190617cb 100644
+--- a/fs/f2fs/gc.c
++++ b/fs/f2fs/gc.c
+@@ -870,6 +870,9 @@ retry:
+ 				if (!f2fs_segment_has_free_slot(sbi, segno))
+ 					goto next;
+ 			}
++
++			if (!get_valid_blocks(sbi, segno, true))
++				goto next;
+ 		}
+ 
+ 		if (gc_type == BG_GC && test_bit(secno, dirty_i->victim_secmap))
+@@ -996,7 +999,8 @@ static int check_valid_map(struct f2fs_sb_info *sbi,
+  * ignore that.
+  */
+ static int gc_node_segment(struct f2fs_sb_info *sbi,
+-		struct f2fs_summary *sum, unsigned int segno, int gc_type)
++		struct f2fs_summary *sum, unsigned int segno, int gc_type,
++		struct blk_plug *plug)
+ {
+ 	struct f2fs_summary *entry;
+ 	block_t start_addr;
+@@ -1065,8 +1069,11 @@ next_step:
+ 		stat_inc_node_blk_count(sbi, 1, gc_type);
+ 	}
+ 
+-	if (++phase < 3)
++	if (++phase < 3) {
++		blk_finish_plug(plug);
++		blk_start_plug(plug);
+ 		goto next_step;
++	}
+ 
+ 	if (fggc)
+ 		atomic_dec(&sbi->wb_sync_req[NODE]);
+@@ -1507,7 +1514,7 @@ out:
+  */
+ static int gc_data_segment(struct f2fs_sb_info *sbi, struct f2fs_summary *sum,
+ 		struct gc_inode_list *gc_list, unsigned int segno, int gc_type,
+-		bool force_migrate)
++		bool force_migrate, struct blk_plug *plug)
+ {
+ 	struct super_block *sb = sbi->sb;
+ 	struct f2fs_summary *entry;
+@@ -1665,8 +1672,11 @@ next_step:
+ 		}
+ 	}
+ 
+-	if (++phase < 5)
++	if (++phase < 5) {
++		blk_finish_plug(plug);
++		blk_start_plug(plug);
+ 		goto next_step;
++	}
+ 
+ 	return submitted;
+ }
+@@ -1771,11 +1781,11 @@ static int do_garbage_collect(struct f2fs_sb_info *sbi,
+ 		 */
+ 		if (type == SUM_TYPE_NODE)
+ 			submitted += gc_node_segment(sbi, sum->entries, segno,
+-								gc_type);
++								gc_type, &plug);
+ 		else
+ 			submitted += gc_data_segment(sbi, sum->entries, gc_list,
+ 							segno, gc_type,
+-							force_migrate);
++							force_migrate, &plug);
+ 
+ 		stat_inc_seg_count(sbi, type, gc_type);
+ 		sbi->gc_reclaimed_segs[sbi->gc_mode]++;
+diff --git a/fs/f2fs/shrinker.c b/fs/f2fs/shrinker.c
+index 83d6fb97dcae0f84ff6bd76ad389198a5660a5c7..becdc40fbb7e1dfd85fa133e9cb697dad16dcaaa 100644
+--- a/fs/f2fs/shrinker.c
++++ b/fs/f2fs/shrinker.c
+@@ -109,7 +109,8 @@ unsigned long f2fs_shrink_scan(struct shrinker *shrink,
+ 		freed += f2fs_shrink_age_extent_tree(sbi, nr >> 2);
+ 
+ 		/* shrink read extent cache entries */
+-		freed += f2fs_shrink_read_extent_tree(sbi, nr >> 2);
++		if (freed < nr)
++			freed += f2fs_shrink_read_extent_tree(sbi, nr >> 2);
+ 
+ 		/* shrink clean nat cache entries */
+ 		if (freed < nr)
+diff --git a/mm/filemap.c b/mm/filemap.c
+index 83899ff590a07d1bbe225b967c4064b13eaa8b9d..68cf4d5792649bb2b2f57307db3e53ae80beec1d 100644
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -2469,11 +2469,14 @@ static void filemap_get_read_batch(struct address_space *mapping,
+ 	XA_STATE(xas, &mapping->i_pages, index);
+ 	struct folio *folio;
+ 
++	if (index > max)
++		return;
++
+ 	rcu_read_lock();
+ 	for (folio = xas_load(&xas); folio; folio = xas_next(&xas)) {
+ 		if (xas_retry(&xas, folio))
+ 			continue;
+-		if (xas.xa_index > max || xa_is_value(folio))
++		if (xa_is_value(folio))
+ 			break;
+ 		if (xa_is_sibling(folio))
+ 			break;
+@@ -2490,6 +2493,8 @@ static void filemap_get_read_batch(struct address_space *mapping,
+ 		if (folio_test_readahead(folio))
+ 			break;
+ 		xas_advance(&xas, folio->index + folio_nr_pages(folio) - 1);
++		if (xas.xa_index > max)
++			break;
+ 		continue;
+ put_folio:
+ 		folio_put(folio);
+diff --git a/mm/memory.c b/mm/memory.c
+index 245ea46869cf3d604aa83413634a7da449a062db..5441c153cf94224eaa9048767d3ee0a3f0b02dae 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -3571,7 +3571,9 @@ static vm_fault_t do_wp_page(struct vm_fault *vmf)
+ 		 *
+ 		 * KSM doesn't necessarily raise the folio refcount.
+ 		 */
+-		if (folio_test_ksm(folio) || folio_ref_count(folio) > 3)
++		if (folio_test_ksm(folio) ||
++		    folio_ref_count(folio) >
++					1 + !folio_test_lru(folio) + folio_test_swapcache(folio))
+ 			goto copy;
+ 		if (!folio_test_lru(folio))
+ 			/*
+diff --git a/mm/swap_state.c b/mm/swap_state.c
+index 06fd8fe9fa3b63f59b8201176e4545b3aa81e6fe..a04d5784886872ebd3c2cf552c4c0b38ddcd1c92 100644
+--- a/mm/swap_state.c
++++ b/mm/swap_state.c
+@@ -663,7 +663,6 @@ struct page *swap_cluster_readahead(swp_entry_t entry, gfp_t gfp_mask,
+ 	blk_finish_plug(&plug);
+ 	swap_read_unplug(splug);
+ 
+-	lru_add_drain();	/* Push any new pages onto the LRU now */
+ skip:
+ 	/* The page was likely read above, so no need for plugging here */
+ 	return read_swap_cache_async(entry, gfp_mask, vma, addr, NULL);
+@@ -836,7 +835,6 @@ static struct page *swap_vma_readahead(swp_entry_t fentry, gfp_t gfp_mask,
+ 	}
+ 	blk_finish_plug(&plug);
+ 	swap_read_unplug(splug);
+-	lru_add_drain();
+ skip:
+ 	/* The page was likely read above, so no need for plugging here */
+ 	return read_swap_cache_async(fentry, gfp_mask, vma, vmf->address,

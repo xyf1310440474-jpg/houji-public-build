@@ -233,15 +233,14 @@ perf_mem() {
     _perf_set "$_pd/dirty_ratio" 20 "dirty_ratio"
     # /proc/vmstat 更新频率减半，省点 CPU（对统计准确性影响可忽略）
     _perf_set "$_pd/stat_interval" 15 "stat_interval"
-    # v1.3: MGLRU min_ttl —— 仅当 MGLRU 真的开着才设。
-    # 实测本机 lru_gen/enabled=0x0000（MGLRU 关闭），此处会跳过；
-    # 绝不主动开 MGLRU（那是内存回收行为的重大改变，风险高）。
+    # MGLRU min_ttl：service.sh 会先把 lru_gen/enabled 设为 0x3 再调 perf，
+    # 若此刻真开着就调 min_ttl（500ms）；关着则跳过并在日志里标明。
     _mgen=$(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null)
-    if [ -n "$_mgen" ] && [ "$_mgen" != "0x0000" ] && [ "$_mgen" != "0" ]; then
+    if [ -n "$_mgen" ] && [ "$_mgen" != "0x0000" ] && [ "$_mgen" != "0" ] && [ "$_mgen" != "0x0" ]; then
         _perf_set "/sys/kernel/mm/lru_gen/min_ttl_ms" 500 "min_ttl_ms"
-        log perf "v1.3 MGLRU 开启中，min_ttl=500"
+        log perf "MGLRU 开启中(enabled=$_mgen)，min_ttl=500"
     else
-        log perf "v1.3 MGLRU 未开启(enabled=$_mgen)，跳过 min_ttl（不主动开启）"
+        log perf "MGLRU 未开启(enabled=$_mgen)，跳过 min_ttl"
     fi
 }
 
@@ -277,12 +276,16 @@ perf_f2fs() {  # F2FS 后台 GC 低优先级（v1.10 新增）
 
 perf_net() {
     _pd="$PROC_SYS/net"
-    # 只有内核真的编了 BBR 才切，否则写进去也是失败
-    if grep -qw bbr "$_pd/ipv4/tcp_available_congestion_control" 2>/dev/null; then
+    # 优先 BBRv3（内核默认 bbr3），没有 BBR3 再退回 BBR，绝不用模块把内核默认降级
+    _avail_cc=$(cat "$_pd/ipv4/tcp_available_congestion_control" 2>/dev/null)
+    if printf '%s\n' "$_avail_cc" | grep -qw bbr3; then
+        _perf_set "$_pd/ipv4/tcp_congestion_control" bbr3 "tcp_congestion_control"
+        _perf_set "$_pd/core/default_qdisc" fq "default_qdisc"
+    elif printf '%s\n' "$_avail_cc" | grep -qw bbr; then
         _perf_set "$_pd/ipv4/tcp_congestion_control" bbr "tcp_congestion_control"
         _perf_set "$_pd/core/default_qdisc" fq "default_qdisc"
     else
-        log perf "内核无 bbr，跳过拥塞控制切换"
+        log perf "内核无 bbr/bbr3，跳过拥塞控制切换"
     fi
     # 握手时把数据一起带上，首包省一个 RTT
     _perf_set "$_pd/ipv4/tcp_fastopen" 3 "tcp_fastopen"

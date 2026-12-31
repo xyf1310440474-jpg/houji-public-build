@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Tue, 29 Dec 2026 21:35:00 +0800
+Subject: [PATCH] sched/core: reject out-of-range uclamp values in uclamp_validate()
+
+Backport of upstream 8127ec8458df ("sched/uclamp: Reject clamp values above
+SCHED_CAPACITY_SCALE") adapted for 6.1, where uclamp_validate() lives in
+kernel/sched/core.c and takes an extra 'bool user' parameter.
+
+In 6.1 the range check is:
+
+	if (util_min + 1 > SCHED_CAPACITY_SCALE + 1)
+		return -EINVAL;
+
+Although SCHED_CAPACITY_SCALE is (1L << 10) of type long, util_min is int, so
+util_min + 1 is evaluated in 32-bit signed int arithmetic first. Passing
+INT_MAX overflows INT_MAX + 1 to INT_MIN (which passes <= 1025), and negative
+values such as -2 (0xfffffffe) pass both range and min > max checks.
+
+Once accepted, uclamp_se_set() truncates value into an 11-bit bitfield while
+uclamp_bucket_id() computes the bucket from the full untruncated value.
+For example, setting max=800 then min=0xfffffffe (or min=max=0x7fffffff)
+stores uc_se->value=2046 (> SCHED_CAPACITY_SCALE=1024) or 1023 while using
+bucket 19 (the 1024 bucket). When the last high-clamp task leaves the runqueue,
+bucket[19].value (1024) exceeds the remaining rq_clamp and trips
+SCHED_WARN_ON(bucket->value > rq_clamp) in uclamp_rq_dec_id().
+
+Keep util_min/util_max as int so that -1 continues to work with the existing
+`util_min != -1` reset sentinel below, and explicitly reject anything outside
+[-1, SCHED_CAPACITY_SCALE] for both min and max.
+
+Adds KUnit suite memcomp_uclamp covering valid/reset values and overflow inputs.
+
+Signed-off-by: Codex <codex@localhost>
+---
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index 651fa46ac9f5d5f3b099fe35bcddd9d2e9f69e7a..b029adfb15ce93ed53b7a5c8d7a80f5962b9071f 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -1901,14 +1901,14 @@ static int uclamp_validate(struct task_struct *p,
+ 	if (attr->sched_flags & SCHED_FLAG_UTIL_CLAMP_MIN) {
+ 		util_min = attr->sched_util_min;
+ 
+-		if (util_min + 1 > SCHED_CAPACITY_SCALE + 1)
++		if (util_min < -1 || util_min > SCHED_CAPACITY_SCALE)
+ 			return -EINVAL;
+ 	}
+ 
+ 	if (attr->sched_flags & SCHED_FLAG_UTIL_CLAMP_MAX) {
+ 		util_max = attr->sched_util_max;
+ 
+-		if (util_max + 1 > SCHED_CAPACITY_SCALE + 1)
++		if (util_max < -1 || util_max > SCHED_CAPACITY_SCALE)
+ 			return -EINVAL;
+ 	}
+ 
+@@ -11584,3 +11584,7 @@ void call_trace_sched_update_nr_running(struct rq *rq, int count)
+ {
+         trace_sched_update_nr_running_tp(rq, count);
+ }
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++#include "../../mm/memcomp/tests/uclamp_test.h"
++#endif
+
+diff --git a/mm/memcomp/tests/uclamp_test.h b/mm/memcomp/tests/uclamp_test.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f129d107321fcf2e0c0eb9441a4206ad4bfed7d
+--- /dev/null
++++ b/mm/memcomp/tests/uclamp_test.h
+@@ -0,0 +1,100 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _MM_MEMCOMP_TESTS_UCLAMP_TEST_H
++#define _MM_MEMCOMP_TESTS_UCLAMP_TEST_H
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++
++#include <kunit/test.h>
++#include <linux/sched.h>
++#include <linux/limits.h>
++
++static void memcomp_test_uclamp_validate_rejects_overflow(struct kunit *test)
++{
++#ifdef CONFIG_UCLAMP_TASK
++	struct sched_attr attr = {};
++
++	/* 0xfffffffe becomes -2 as int: -2 + 1 <= 1025 and -2 < max in old code. */
++	attr.sched_flags = SCHED_FLAG_UTIL_CLAMP_MIN;
++	attr.sched_util_min = 0xfffffffe;
++	KUNIT_EXPECT_EQ(test, uclamp_validate(current, &attr, false), -EINVAL);
++
++	attr.sched_util_min = 0xffffff00;
++	KUNIT_EXPECT_EQ(test, uclamp_validate(current, &attr, false), -EINVAL);
++
++	attr.sched_flags = SCHED_FLAG_UTIL_CLAMP_MAX;
++	attr.sched_util_max = 0xfffffffe;
++	KUNIT_EXPECT_EQ(test, uclamp_validate(current, &attr, false), -EINVAL);
++
++	/* INT_MAX + 1 wraps in int; pair passes min > max check when equal. */
++	attr = (struct sched_attr){};
++	attr.sched_flags = SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX;
++	attr.sched_util_min = INT_MAX;
++	attr.sched_util_max = INT_MAX;
++	KUNIT_EXPECT_EQ(test, uclamp_validate(current, &attr, false), -EINVAL);
++
++	attr.sched_util_min = INT_MAX - 1;
++	attr.sched_util_max = INT_MAX - 1;
++	KUNIT_EXPECT_EQ(test, uclamp_validate(current, &attr, false), -EINVAL);
++
++	attr = (struct sched_attr){};
++	attr.sched_flags = SCHED_FLAG_UTIL_CLAMP_MIN;
++	attr.sched_util_min = SCHED_CAPACITY_SCALE + 1;
++	KUNIT_EXPECT_EQ(test, uclamp_validate(current, &attr, false), -EINVAL);
++
++	attr = (struct sched_attr){};
++	attr.sched_flags = SCHED_FLAG_UTIL_CLAMP_MAX;
++	attr.sched_util_max = SCHED_CAPACITY_SCALE + 1;
++	KUNIT_EXPECT_EQ(test, uclamp_validate(current, &attr, false), -EINVAL);
++#else
++	kunit_skip(test, "CONFIG_UCLAMP_TASK not enabled");
++#endif
++}
++
++static void memcomp_test_uclamp_validate_accepts_reset_and_bounds(struct kunit *test)
++{
++#ifdef CONFIG_UCLAMP_TASK
++	struct sched_attr attr = {};
++
++	attr.sched_flags = SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX;
++	attr.sched_util_min = -1;
++	attr.sched_util_max = -1;
++	KUNIT_EXPECT_EQ(test, uclamp_validate(current, &attr, false), 0);
++
++	attr.sched_util_min = 0;
++	attr.sched_util_max = SCHED_CAPACITY_SCALE;
++	KUNIT_EXPECT_EQ(test, uclamp_validate(current, &attr, false), 0);
++
++	attr.sched_util_min = -1;
++	attr.sched_util_max = SCHED_CAPACITY_SCALE;
++	KUNIT_EXPECT_EQ(test, uclamp_validate(current, &attr, false), 0);
++
++	attr.sched_flags = SCHED_FLAG_UTIL_CLAMP_MIN;
++	attr.sched_util_min = -1;
++	KUNIT_EXPECT_EQ(test, uclamp_validate(current, &attr, false), 0);
++
++	/* Valid min > max must still be rejected. */
++	attr = (struct sched_attr){};
++	attr.sched_flags = SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX;
++	attr.sched_util_min = 600;
++	attr.sched_util_max = 500;
++	KUNIT_EXPECT_EQ(test, uclamp_validate(current, &attr, false), -EINVAL);
++#else
++	kunit_skip(test, "CONFIG_UCLAMP_TASK not enabled");
++#endif
++}
++
++static struct kunit_case memcomp_uclamp_test_cases[] = {
++	KUNIT_CASE(memcomp_test_uclamp_validate_rejects_overflow),
++	KUNIT_CASE(memcomp_test_uclamp_validate_accepts_reset_and_bounds),
++	{}
++};
++
++static struct kunit_suite memcomp_uclamp_test_suite = {
++	.name = "memcomp_uclamp",
++	.test_cases = memcomp_uclamp_test_cases,
++};
++
++kunit_test_suite(memcomp_uclamp_test_suite);
++
++#endif
++#endif /* _MM_MEMCOMP_TESTS_UCLAMP_TEST_H */

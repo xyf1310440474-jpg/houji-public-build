@@ -1,0 +1,484 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Tue, 29 Dec 2026 20:00:00 +0800
+Subject: [PATCH] mm, fs, block, net: backport v7.4 stability fixes
+
+Backport 17 post-v7.4 bug fixes onto the 6.1 base without touching public
+headers, exported symbols, or struct layouts:
+
+- mm/vmscan.c: real pmd/pud pointers in walks (65a9bf08a3e4), MGLRU
+  NR_ISOLATED accounting in evict_folios (00a51d09912a, 6.1 list sum),
+  early dirty TLB flush before folio unlock/memcomp (ca13678be3c2).
+- mm/madvise.c: atomic THP young clear (246c8cc33438) and cond_resched
+  in THP MADV_COLD/PAGEOUT (f5cfc8e3b20a).
+- mm/filemap.c: stop fault-around on index step-back (cf5518aa1832),
+  exclusive waiter wakeup bit handling (8ccb6ded6a47), release fault
+  lock after invalidate_lock on VM_FAULT_RETRY (97156a6c355c).
+- fs/f2fs: IPU fio->submitted accounting (6d1f622b9c06), avoid
+  truncate_inode_pages_final on live inodes (74bbd6ada01f).
+- block/blk-mq.c: bound blk_mq_free_rqs tags index (894e4e608492),
+  end request on keyslot failure (e67cb6ed40e7, 6.1 adapted), track
+  restarted timeout deadlines (0db9f8968a89).
+- TCP/net: tcp_acceptable_seq snd_wscale (16b0459c5be9),
+  tcp_cong_avoid_ai zero-div guard (19727ac1afda), XPS num_tc bound
+  (6d5a2cb0b7d6).
+- kernel/fork.c: clear p->mm before mmput on failed copy_process
+  (dab101c9414d, 6.1 adapted).
+
+Adds KUnit coverage in mm/memcomp/tests/v74_stab_test.h.
+
+Signed-off-by: Codex <codex@localhost>
+---
+diff --git a/block/blk-mq.c b/block/blk-mq.c
+index 01e46cd556263ea6d16e4a36c13524c8b86f5f85..428c1d00580540f1fb4e724afb376f951af59c09 100644
+--- a/block/blk-mq.c
++++ b/block/blk-mq.c
+@@ -1645,8 +1645,11 @@ static bool blk_mq_handle_expired(struct request *rq, void *priv)
+ {
+ 	struct blk_expired_data *expired = priv;
+ 
+-	if (blk_mq_req_expired(rq, expired))
++	if (blk_mq_req_expired(rq, expired)) {
+ 		blk_mq_rq_timed_out(rq);
++		/* If its timer has been started again, count the new deadline */
++		blk_mq_req_expired(rq, expired);
++	}
+ 	return true;
+ }
+ 
+@@ -3049,9 +3052,7 @@ done:
+ 
+ 	ret = blk_crypto_rq_get_keyslot(rq);
+ 	if (ret != BLK_STS_OK) {
+-		bio->bi_status = ret;
+-		bio_endio(bio);
+-		blk_mq_free_request(rq);
++		blk_mq_end_request(rq, ret);
+ 		return;
+ 	}
+ 
+@@ -3299,8 +3300,10 @@ void blk_mq_free_rqs(struct blk_mq_tag_set *set, struct blk_mq_tags *tags,
+ 
+ 	if (blk_mq_is_shared_tags(set->flags))
+ 		drv_tags = set->shared_tags;
+-	else
++	else if (hctx_idx < set->nr_hw_queues)
+ 		drv_tags = set->tags[hctx_idx];
++	else
++		drv_tags = NULL;
+ 
+ 	if (tags->static_rqs && set->ops->exit_request) {
+ 		int i;
+
+diff --git a/fs/f2fs/file.c b/fs/f2fs/file.c
+index f4f53960dc591ef1301341a8d0097496ca0cc82b..c692dba67765f1e1f92349a0f2a3865ca5ee67b3 100644
+--- a/fs/f2fs/file.c
++++ b/fs/f2fs/file.c
+@@ -2244,7 +2244,7 @@ static int f2fs_ioc_start_atomic_write(struct file *filp, bool truncate)
+ 	fi->original_i_size = isize;
+ 	if (truncate) {
+ 		set_inode_flag(inode, FI_ATOMIC_REPLACE);
+-		truncate_inode_pages_final(inode->i_mapping);
++		truncate_inode_pages(inode->i_mapping, 0);
+ 		f2fs_i_size_write(inode, 0);
+ 		isize = 0;
+ 	}
+
+diff --git a/fs/f2fs/segment.c b/fs/f2fs/segment.c
+index bd0fbc88e3be58ab3518b86dac5cd521ebe5db39..bc6c27bff251d2ff50abce9c94b853856f4dcd54 100644
+--- a/fs/f2fs/segment.c
++++ b/fs/f2fs/segment.c
+@@ -193,7 +193,7 @@ void f2fs_abort_atomic_write(struct inode *inode, bool clean)
+ 		return;
+ 
+ 	if (clean)
+-		truncate_inode_pages_final(inode->i_mapping);
++		truncate_inode_pages(inode->i_mapping, 0);
+ 
+ 	release_atomic_write_cnt(inode);
+ 	clear_inode_flag(inode, FI_ATOMIC_COMMITTED);
+@@ -3644,6 +3644,7 @@ int f2fs_inplace_write_data(struct f2fs_io_info *fio)
+ 	else
+ 		err = f2fs_submit_page_bio(fio);
+ 	if (!err) {
++		fio->submitted = 1;
+ 		f2fs_update_device_state(fio->sbi, fio->ino,
+ 						fio->new_blkaddr, 1);
+ 		f2fs_update_iostat(fio->sbi, fio->page->mapping->host,
+
+diff --git a/kernel/fork.c b/kernel/fork.c
+index 8876b4c6719011a2e792a43a1a87125fa45d92c4..1390d4e63b4f7b5577889f56752944c8dba3c1ee 100644
+--- a/kernel/fork.c
++++ b/kernel/fork.c
+@@ -2745,8 +2745,14 @@ bad_fork_cleanup_namespaces:
+ 	exit_task_namespaces(p);
+ bad_fork_cleanup_mm:
+ 	if (p->mm) {
+-		mm_clear_owner(p->mm, p);
+-		mmput(p->mm);
++		struct mm_struct *mm = p->mm;
++
++		/* Perf events and BPF programs can still reach p. */
++		task_lock(p);
++		p->mm = NULL;
++		task_unlock(p);
++		mm_clear_owner(mm, p);
++		mmput(mm);
+ 	}
+ bad_fork_cleanup_signal:
+ 	if (!(clone_flags & CLONE_THREAD))
+@@ -2776,6 +2782,11 @@ bad_fork_cleanup_count:
+ 	dec_rlimit_ucounts(task_ucounts(p), UCOUNT_RLIMIT_NPROC, 1);
+ 	exit_creds(p);
+ bad_fork_free:
++	/*
++	 * If set, p->mm points at the parent's mm without a reference. Nobody
++	 * can access it concurrently anymore, but prevent later access.
++	 */
++	p->mm = NULL;
+ 	WRITE_ONCE(p->__state, TASK_DEAD);
+ 	exit_task_stack_account(p);
+ 	put_task_stack(p);
+
+diff --git a/mm/filemap.c b/mm/filemap.c
+index 68cf4d5792649bb2b2f57307db3e53ae80beec1d..755d3062138f3a6839f0e53b8a3919b11b982914 100644
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -1393,10 +1393,22 @@ repeat:
+ 	 * return value based on that state without races.
+ 	 *
+ 	 * Also note that WQ_FLAG_WOKEN is sufficient for a non-exclusive
+-	 * waiter, but an exclusive one requires WQ_FLAG_DONE.
++	 * waiter, but an exclusive one must also acquire the bit.
+ 	 */
+-	if (behavior == EXCLUSIVE)
+-		return wait->flags & WQ_FLAG_DONE ? 0 : -EINTR;
++	if (behavior == EXCLUSIVE) {
++		if (wait->flags & WQ_FLAG_DONE)
++			return 0;
++		/*
++		 * We might have just been woken up and the waker will not
++		 * wake up anybody else. If we ignore that now, the remaining
++		 * waiters may not get woken up: take the bit now if it is
++		 * still free.
++		 */
++		if ((wait->flags & WQ_FLAG_WOKEN) &&
++		    !test_and_set_bit(bit_nr, folio_flags(folio, 0)))
++			return 0;
++		return -EINTR;
++	}
+ 
+ 	return wait->flags & WQ_FLAG_WOKEN ? 0 : -EINTR;
+ }
+@@ -3085,21 +3097,9 @@ static int lock_folio_maybe_drop_mmap(struct vm_fault *vmf, struct folio *folio,
+ 		return 0;
+ 
+ 	*fpin = maybe_unlock_mmap_for_io(vmf, *fpin);
+-	if (vmf->flags & FAULT_FLAG_KILLABLE) {
+-		if (__folio_lock_killable(folio)) {
+-			/*
+-			 * We didn't have the right flags to drop the
+-			 * fault lock, but all fault_handlers only check
+-			 * for fatal signals if we return VM_FAULT_RETRY,
+-			 * so we need to drop the fault lock here and
+-			 * return 0 if we don't have a fpin.
+-			 */
+-			if (*fpin == NULL)
+-				release_fault_lock(vmf);
+-			return 0;
+-		}
+-	} else
+-		__folio_lock(folio);
++	if (vmf->flags & FAULT_FLAG_KILLABLE)
++		return !__folio_lock_killable(folio);
++	__folio_lock(folio);
+ 
+ 	return 1;
+ }
+@@ -3230,7 +3230,7 @@ static struct file *do_async_mmap_readahead(struct vm_fault *vmf,
+  * vma->vm_mm->mmap_lock must be held on entry.
+  *
+  * If our return value has VM_FAULT_RETRY set, it's because the mmap_lock
+- * may be dropped before doing I/O or by lock_folio_maybe_drop_mmap().
++ * may be dropped before doing I/O or when aborting an interrupted wait.
+  *
+  * If our return value does not have VM_FAULT_RETRY set, the mmap_lock
+  * has not been released.
+@@ -3374,9 +3374,8 @@ page_not_uptodate:
+ 
+ out_retry:
+ 	/*
+-	 * We dropped the mmap_lock, we need to return to the fault handler to
+-	 * re-find the vma and come back and find our hopefully still populated
+-	 * page.
++	 * With fpin set, the fault lock was already dropped. Otherwise it is
++	 * still held. Release invalidate_lock before dropping either protection.
+ 	 */
+ 	if (folio)
+ 		folio_put(folio);
+@@ -3384,6 +3383,8 @@ out_retry:
+ 		filemap_invalidate_unlock_shared(mapping);
+ 	if (fpin)
+ 		fput(fpin);
++	else if (!(vmf->flags & FAULT_FLAG_RETRY_NOWAIT))
++		release_fault_lock(vmf);
+ 	return ret | VM_FAULT_RETRY;
+ }
+ EXPORT_SYMBOL(filemap_fault);
+@@ -3509,6 +3510,13 @@ vm_fault_t filemap_map_pages(struct vm_fault *vmf,
+ 	addr = vma->vm_start + ((start_pgoff - vma->vm_pgoff) << PAGE_SHIFT);
+ 	vmf->pte = pte_offset_map_lock(vma->vm_mm, vmf->pmd, addr, &vmf->ptl);
+ 	do {
++		/* A lower index could move vmf->pte out of its page table. */
++		if (unlikely(xas.xa_index < last_pgoff)) {
++			folio_unlock(folio);
++			folio_put(folio);
++			break;
++		}
++
+ again:
+ 		page = folio_file_page(folio, xas.xa_index);
+ 		if (PageHWPoison(page))
+
+diff --git a/mm/madvise.c b/mm/madvise.c
+index 7002182c268033fccc37e84a9c9f6964e334c309..f09feb6b9537e2878bf3f22c71913dde1227cf30 100644
+--- a/mm/madvise.c
++++ b/mm/madvise.c
+@@ -408,10 +408,7 @@ static int madvise_cold_or_pageout_pte_range(pmd_t *pmd,
+ 		}
+ 
+ 		if (pmd_young(orig_pmd)) {
+-			pmdp_invalidate(vma, addr, pmd);
+-			orig_pmd = pmd_mkold(orig_pmd);
+-
+-			set_pmd_at(mm, addr, pmd, orig_pmd);
++			pmdp_test_and_clear_young(vma, addr, pmd);
+ 			tlb_remove_pmd_tlb_entry(tlb, pmd, addr);
+ 		}
+ 
+@@ -431,6 +428,7 @@ huge_unlock:
+ 		spin_unlock(ptl);
+ 		if (pageout)
+ 			__reclaim_pages(&page_list, private->private);
++		cond_resched();
+ 		return 0;
+ 	}
+ 
+
+diff --git a/net/core/dev.c b/net/core/dev.c
+index ef19f6b3bc8bb4b974190886ea4074bd2126a674..2dc48a50b34a9015523ae2282a688f4095842aec 100644
+--- a/net/core/dev.c
++++ b/net/core/dev.c
+@@ -2727,7 +2727,7 @@ int __netif_set_xps_queue(struct net_device *dev, const unsigned long *mask,
+ 		goto out_no_old_maps;
+ 
+ 	for (j = 0; j < dev_maps->nr_ids; j++) {
+-		for (i = num_tc, tci = j * dev_maps->num_tc; i--; tci++) {
++		for (i = dev_maps->num_tc, tci = j * dev_maps->num_tc; i--; tci++) {
+ 			map = xmap_dereference(dev_maps->attr_map[tci]);
+ 			if (!map)
+ 				continue;
+
+diff --git a/net/ipv4/tcp_cong.c b/net/ipv4/tcp_cong.c
+index d3cae40749e87d231281894b81fbb0a95a213661..477356ade8e56d339d599d1b9f4c2c1b9b3b0d3d 100644
+--- a/net/ipv4/tcp_cong.c
++++ b/net/ipv4/tcp_cong.c
+@@ -419,6 +419,9 @@ EXPORT_SYMBOL_GPL(tcp_slow_start);
+  */
+ void tcp_cong_avoid_ai(struct tcp_sock *tp, u32 w, u32 acked)
+ {
++	if (unlikely(!w))
++		return;
++
+ 	/* If credits accumulated at a higher w, apply them gently now. */
+ 	if (tp->snd_cwnd_cnt >= w) {
+ 		tp->snd_cwnd_cnt = 0;
+
+diff --git a/net/ipv4/tcp_output.c b/net/ipv4/tcp_output.c
+index 733b318ed2cae61a117954a38467f0d33f9b014b..c15e6fe584277d94fb316b22ee557db7a46f3460 100644
+--- a/net/ipv4/tcp_output.c
++++ b/net/ipv4/tcp_output.c
+@@ -99,7 +99,7 @@ static inline __u32 tcp_acceptable_seq(const struct sock *sk)
+ 
+ 	if (!before(tcp_wnd_end(tp), tp->snd_nxt) ||
+ 	    (tp->rx_opt.wscale_ok &&
+-	     ((tp->snd_nxt - tcp_wnd_end(tp)) < (1 << tp->rx_opt.rcv_wscale))))
++	     ((tp->snd_nxt - tcp_wnd_end(tp)) < (1 << tp->rx_opt.snd_wscale))))
+ 		return tp->snd_nxt;
+ 	else
+ 		return tcp_wnd_end(tp);
+
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index df35e7de1a6be1c24684d5f4a656c5bdd0127c70..dd2f9578cd6c7c429ff2ff8880af7b8c1da41ecc 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -2683,6 +2683,12 @@ anon_backing_ready:
+ 			if (!ignore_references)
+ 				trace_android_vh_folio_trylock_set(folio);
+ 			try_to_unmap(folio, flags);
++			/*
++			 * Flush deferred writable TLB entries before we could
++			 * drop the folio lock and others could start writeback.
++			 */
++			if (folio_test_dirty(folio))
++				try_to_unmap_flush_dirty();
+ 			if (folio_mapped(folio)) {
+ 				stat->nr_unmap_fail += nr_pages;
+ 				if (!was_swapbacked &&
+@@ -2813,12 +2819,6 @@ anon_backing_ready:
+ 			if (!sc->may_writepage || (sc->proactive && !sc->may_swap))
+ 				goto keep_locked;
+ 
+-			/*
+-			 * Folio is dirty. Flush the TLB if a writable entry
+-			 * potentially exists to avoid CPU writes after I/O
+-			 * starts and then write it out here.
+-			 */
+-			try_to_unmap_flush_dirty();
+ 			switch (pageout(folio, mapping, &plug)) {
+ 			case PAGE_KEEP:
+ 				goto keep_locked;
+@@ -5178,7 +5178,7 @@ restart:
+ 
+ 		walk->mm_stats[MM_NONLEAF_FOUND]++;
+ 
+-		if (!walk_pte_range(&val, addr, next, args))
++		if (!walk_pte_range(pmd + i, addr, next, args))
+ 			continue;
+ 
+ 		walk->mm_stats[MM_NONLEAF_ADDED]++;
+@@ -5214,7 +5214,7 @@ restart:
+ 		if (!pud_present(val) || WARN_ON_ONCE(pud_leaf(val)))
+ 			continue;
+ 
+-		walk_pmd_range(&val, addr, next, args);
++		walk_pmd_range(pud + i, addr, next, args);
+ 
+ 		if (need_resched() || walk->batched >= MAX_LRU_BATCH) {
+ 			end = (addr | ~PUD_MASK) + 1;
+@@ -6144,12 +6144,18 @@ static int evict_folios(struct lruvec *lruvec, struct scan_control *sc,
+ 	struct reclaim_stat stat;
+ 	struct lru_gen_mm_walk *walk;
+ 	bool skip_retry = false;
++	unsigned int nr_isolated = 0;
+ 	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
+ 	struct pglist_data *pgdat = lruvec_pgdat(lruvec);
+ 
+ 	spin_lock_irq(&lruvec->lru_lock);
+ 
+ 	scanned = isolate_folios(lruvec, sc, swappiness, &type, &list);
++	list_for_each_entry(folio, &list, lru)
++		nr_isolated += folio_nr_pages(folio);
++	if (nr_isolated)
++		__mod_node_page_state(pgdat, NR_ISOLATED_ANON + type,
++				      nr_isolated);
+ 
+ 	scanned += try_to_inc_min_seq(lruvec, swappiness);
+ 
+@@ -6217,6 +6223,9 @@ retry:
+ 		goto retry;
+ 	}
+ 
++	if (nr_isolated)
++		mod_node_page_state(pgdat, NR_ISOLATED_ANON + type, -nr_isolated);
++
+ 	return scanned;
+ }
+ 
+@@ -9412,3 +9421,7 @@ EXPORT_SYMBOL_GPL(check_move_unevictable_folios);
+ #ifdef CONFIG_MEMCOMP_KUNIT_TEST
+ #include "memcomp/tests/mglru_port_test.h"
+ #endif
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++#include "memcomp/tests/v74_stab_test.h"
++#endif
+
+diff --git a/mm/memcomp/tests/v74_stab_test.h b/mm/memcomp/tests/v74_stab_test.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..27a8a91f563a707feb981248a2d356fb0d394a01
+--- /dev/null
++++ b/mm/memcomp/tests/v74_stab_test.h
+@@ -0,0 +1,82 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _MM_MEMCOMP_TESTS_V74_STAB_TEST_H
++#define _MM_MEMCOMP_TESTS_V74_STAB_TEST_H
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++
++#include <kunit/test.h>
++#include <linux/mm.h>
++#include <linux/mm_inline.h>
++#include <linux/mmzone.h>
++#include <linux/page-flags.h>
++#include <linux/rmap.h>
++
++static void memcomp_test_v74_stab_isolated_stat_index(struct kunit *test)
++{
++	KUNIT_EXPECT_EQ(test, LRU_GEN_ANON, 0);
++	KUNIT_EXPECT_EQ(test, LRU_GEN_FILE, 1);
++	KUNIT_EXPECT_EQ(test, NR_ISOLATED_ANON + LRU_GEN_ANON, NR_ISOLATED_ANON);
++	KUNIT_EXPECT_EQ(test, NR_ISOLATED_ANON + LRU_GEN_FILE, NR_ISOLATED_FILE);
++	KUNIT_EXPECT_EQ(test, PGSTEAL_ANON + LRU_GEN_ANON, PGSTEAL_ANON);
++	KUNIT_EXPECT_EQ(test, PGSTEAL_ANON + LRU_GEN_FILE, PGSTEAL_FILE);
++}
++
++static void memcomp_test_v74_stab_unmap_flush_dirty_not_writable(struct kunit *test)
++{
++	struct tlbflush_unmap_batch saved = current->tlb_ubc;
++	struct tlbflush_unmap_batch *ubc = &current->tlb_ubc;
++
++	ubc->flush_required = true;
++	ubc->writable = false;
++	try_to_unmap_flush_dirty();
++	KUNIT_EXPECT_TRUE(test, ubc->flush_required);
++	KUNIT_EXPECT_FALSE(test, ubc->writable);
++
++	memcpy(ubc, &saved, sizeof(saved));
++}
++
++static void memcomp_test_v74_stab_unmap_flush_dirty_nothing_pending(struct kunit *test)
++{
++	struct tlbflush_unmap_batch saved = current->tlb_ubc;
++	struct tlbflush_unmap_batch *ubc = &current->tlb_ubc;
++
++	ubc->flush_required = false;
++	ubc->writable = false;
++	try_to_unmap_flush_dirty();
++	KUNIT_EXPECT_FALSE(test, ubc->flush_required);
++	KUNIT_EXPECT_FALSE(test, ubc->writable);
++
++	memcpy(ubc, &saved, sizeof(saved));
++}
++
++static void memcomp_test_v74_stab_folio_dirty_gate_flag(struct kunit *test)
++{
++	struct folio *folio = folio_alloc(GFP_KERNEL, 0);
++
++	KUNIT_ASSERT_NOT_NULL(test, folio);
++	KUNIT_EXPECT_FALSE(test, folio_test_dirty(folio));
++	folio_mark_dirty(folio);
++	KUNIT_EXPECT_TRUE(test, folio_test_dirty(folio));
++	folio_clear_dirty(folio);
++	KUNIT_EXPECT_FALSE(test, folio_test_dirty(folio));
++
++	__free_pages(&folio->page, 0);
++}
++
++static struct kunit_case v74_stab_test_cases[] = {
++	KUNIT_CASE(memcomp_test_v74_stab_isolated_stat_index),
++	KUNIT_CASE(memcomp_test_v74_stab_unmap_flush_dirty_not_writable),
++	KUNIT_CASE(memcomp_test_v74_stab_unmap_flush_dirty_nothing_pending),
++	KUNIT_CASE(memcomp_test_v74_stab_folio_dirty_gate_flag),
++	{}
++};
++
++static struct kunit_suite v74_stab_test_suite = {
++	.name = "memcomp_v74_stab",
++	.test_cases = v74_stab_test_cases,
++};
++
++kunit_test_suite(v74_stab_test_suite);
++
++#endif /* CONFIG_MEMCOMP_KUNIT_TEST */
++#endif /* _MM_MEMCOMP_TESTS_V74_STAB_TEST_H */

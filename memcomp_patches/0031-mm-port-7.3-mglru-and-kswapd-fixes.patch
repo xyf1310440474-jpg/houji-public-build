@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Mon, 29 Dec 2026 10:40:00 +0800
+Subject: [PATCH] mm: port 7.3 MGLRU mm_struct pinning and boosted kswapd fix
+
+Backport two upstream memory reclaim fixes without touching global header includes:
+- d14514c66cb9 (mm/vmscan: prevent MGLRU reclaim from pinning address space)
+- 3cf41edc2067 (mm/vmscan: skip increasing kswapd_failures when reclaim was boosted)
+
+Preserve 6.1 balanced_exit and memcomp deferred reclaim accounting.
+
+---
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 6224e8c5c30b7a49c700f185b957c75e6ad6c896..4e410384ee33cc06fb1f953cf8b9141710371a46 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -4500,7 +4500,8 @@ static bool should_skip_mm(struct mm_struct *mm, struct lru_gen_mm_walk *walk)
+ 	if (size < MIN_LRU_BATCH)
+ 		return true;
+ 
+-	return !mmget_not_zero(mm);
++	mmgrab(mm);
++	return false;
+ }
+ 
+ static bool iterate_mm_list(struct lruvec *lruvec, struct lru_gen_mm_walk *walk,
+@@ -4564,7 +4565,7 @@ done:
+ 		reset_bloom_filter(lruvec, walk->max_seq + 1);
+ 
+ 	if (*iter)
+-		mmput_async(*iter);
++		mmdrop(*iter);
+ 
+ 	*iter = mm;
+ 
+@@ -8757,7 +8758,12 @@ out:
+ 	if (nr_memcomp_reclaimed)
+ 		pgdat->kswapd_failures = 0;
+ #endif
+-	if (!balanced_exit && !sc.nr_reclaimed)
++	/*
++	 * If the reclaim was boosted, we might still be far from the
++	 * watermark_high at this point. We need to avoid increasing the
++	 * failure count to prevent the kswapd thread from stopping.
++	 */
++	if (!balanced_exit && !sc.nr_reclaimed && !boosted)
+ 		pgdat->kswapd_failures++;
+ 	clear_reclaim_active(pgdat, highest_zoneidx);
+ 

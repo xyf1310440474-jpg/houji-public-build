@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Tue, 29 Dec 2026 17:20:00 +0800
+Subject: [PATCH] mm: mglru: keep PG_referenced for mapped file folios on isolate
+
+0023 promoted first-use executable file folios but 6.1 isolate_folio()
+cleared PG_referenced before shrink_folio_list() could observe it, so the
+promotion was consumed by the aging walk and the folio was still easily
+reclaimed. Persist PG_referenced on the first-use promotion and preserve it
+across isolation for mapped file folios; evict_folios then gives it one
+generation of protection and clears the hint on the back-off path.
+
+Adds KUnit coverage for the new decision helpers and promotion flag.
+
+Signed-off-by: Codex <codex@localhost>
+---
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 4e410384ee33cc06fb1f953cf8b9141710371a46..df35e7de1a6be1c24684d5f4a656c5bdd0127c70 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -271,6 +271,19 @@ static inline bool is_exec_file_folio(struct folio *folio, unsigned long vm_flag
+ 	return (vm_flags & VM_EXEC) && folio_is_file_lru(folio);
+ }
+ 
++static inline bool folio_is_exec_file_first_use(struct folio *folio,
++						unsigned long vm_flags)
++{
++	return is_exec_file_folio(folio, vm_flags) &&
++	       !folio_test_referenced(folio) &&
++	       !folio_test_workingset(folio);
++}
++
++static inline bool folio_keep_referenced_on_isolate(struct folio *folio)
++{
++	return folio_is_file_lru(folio) && folio_mapped(folio);
++}
++
+ static void set_task_reclaim_state(struct task_struct *task,
+ 				   struct reclaim_state *rs)
+ {
+@@ -4722,6 +4735,8 @@ static int folio_update_gen(struct folio *folio, int gen, int *type, unsigned lo
+ 
+ 		new_flags = old_flags & ~(LRU_GEN_MASK | LRU_REFS_MASK | LRU_REFS_FLAGS);
+ 		new_flags |= (gen + 1UL) << LRU_GEN_PGOFF;
++		if (is_exec_file_folio(folio, vm_flags))
++			new_flags |= BIT(PG_referenced);
+ 	} while (!try_cmpxchg(&folio->flags, &old_flags, new_flags));
+ 
+ 	*type = folio_flags_is_file_lru(&old_flags);
+@@ -5679,9 +5694,9 @@ void lru_gen_look_around(struct page_vma_mapped_walk *pvmw)
+ 			/* isolated for reclaim: flag for shrink_folio_list() */
+ 			folio_set_referenced(folio);
+ 		} else if (old_gen != new_gen ||
+-			   (is_exec_file_folio(folio, pvmw->vma->vm_flags) &&
+-			    !folio_test_referenced(folio) &&
+-			    !folio_test_workingset(folio))) {
++			   folio_is_exec_file_first_use(folio, pvmw->vma->vm_flags)) {
++			if (is_exec_file_folio(folio, pvmw->vma->vm_flags))
++				folio_set_referenced(folio);
+ 			folio_activate(folio);
+ 		}
+ 	}
+@@ -5938,7 +5953,8 @@ static bool isolate_folio(struct lruvec *lruvec, struct folio *folio, struct sca
+ 
+ 	/* for shrink_folio_list() */
+ 	folio_clear_reclaim(folio);
+-	folio_clear_referenced(folio);
++	if (!folio_keep_referenced_on_isolate(folio))
++		folio_clear_referenced(folio);
+ 
+ 	success = lru_gen_del_folio(lruvec, folio, true);
+ 	VM_WARN_ON_ONCE_FOLIO(!success, folio);
+diff --git a/mm/memcomp/tests/mglru_port_test.h b/mm/memcomp/tests/mglru_port_test.h
+index 88c37a733ee7b8bbac5d74e30000db2c077e1283..7c5684e42c5403e91de5b8aebe1b79303e277b16 100644
+--- a/mm/memcomp/tests/mglru_port_test.h
++++ b/mm/memcomp/tests/mglru_port_test.h
+@@ -40,7 +40,7 @@ static void memcomp_test_mglru_exec_first_usage_promote(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, folio_update_gen(folio, 2, &type, vm_exec), 0);
+ 	KUNIT_EXPECT_EQ(test, type, LRU_GEN_FILE);
+ 	KUNIT_EXPECT_EQ(test, folio_lru_gen(folio), 2);
+-	KUNIT_EXPECT_FALSE(test, folio_test_referenced(folio));
++	KUNIT_EXPECT_TRUE(test, folio_test_referenced(folio));
+ 	KUNIT_EXPECT_FALSE(test, folio_test_workingset(folio));
+ 
+ 	/* Subsequent touch on already-promoted folio updates gen and keeps workingset. */
+@@ -136,10 +136,110 @@ static void memcomp_test_mglru_unevictable_no_sort_shortcut(struct kunit *test)
+ 	__free_pages(&folio->page, 0);
+ }
+ 
++static void memcomp_test_mglru_0028_keep_ref_on_isolate(struct kunit *test)
++{
++	struct folio *folio = folio_alloc(GFP_KERNEL, 0);
++
++	KUNIT_ASSERT_NOT_NULL(test, folio);
++
++	/* File page, unmapped by default. */
++	folio_clear_swapbacked(folio);
++	KUNIT_EXPECT_FALSE(test, folio_keep_referenced_on_isolate(folio));
++
++	/* File page, mapped. */
++	atomic_set(&folio->_mapcount, 0);
++	KUNIT_EXPECT_TRUE(test, folio_keep_referenced_on_isolate(folio));
++
++	/* Swapbacked page, mapped. */
++	folio_set_swapbacked(folio);
++	KUNIT_EXPECT_FALSE(test, folio_keep_referenced_on_isolate(folio));
++
++	/* Swapbacked page, unmapped. */
++	atomic_set(&folio->_mapcount, -1);
++	KUNIT_EXPECT_FALSE(test, folio_keep_referenced_on_isolate(folio));
++
++	/* folio_is_exec_file_first_use() */
++	folio_clear_swapbacked(folio);
++	folio_clear_referenced(folio);
++	folio_clear_workingset(folio);
++
++	KUNIT_EXPECT_FALSE(test, folio_is_exec_file_first_use(folio, VM_READ));
++	KUNIT_EXPECT_TRUE(test, folio_is_exec_file_first_use(folio, VM_EXEC | VM_READ));
++
++	folio_set_referenced(folio);
++	KUNIT_EXPECT_FALSE(test, folio_is_exec_file_first_use(folio, VM_EXEC | VM_READ));
++	folio_clear_referenced(folio);
++
++	folio_set_workingset(folio);
++	KUNIT_EXPECT_FALSE(test, folio_is_exec_file_first_use(folio, VM_EXEC | VM_READ));
++
++	folio_clear_workingset(folio);
++	KUNIT_EXPECT_TRUE(test, folio_is_exec_file_first_use(folio, VM_EXEC | VM_READ));
++
++	atomic_set(&folio->_mapcount, -1);
++	__free_pages(&folio->page, 0);
++}
++
++static void memcomp_test_mglru_0028_promote_sets_referenced(struct kunit *test)
++{
++	struct folio *folio = folio_alloc(GFP_KERNEL, 0);
++	struct folio *plain = folio_alloc(GFP_KERNEL, 0);
++	int type = -1;
++
++	KUNIT_ASSERT_NOT_NULL(test, folio);
++	KUNIT_ASSERT_NOT_NULL(test, plain);
++
++	__folio_clear_active(folio);
++	folio_clear_swapbacked(folio);
++	folio_clear_referenced(folio);
++	folio_clear_workingset(folio);
++	set_mask_bits(&folio->flags, LRU_GEN_MASK, 1UL << LRU_GEN_PGOFF);
++
++	rcu_read_lock();
++
++	/* Executable file folio promotes from gen 0 to gen 1 and keeps referenced. */
++	KUNIT_EXPECT_EQ(test, folio_update_gen(folio, 1, &type, VM_EXEC | VM_READ), 0);
++	KUNIT_EXPECT_EQ(test, type, LRU_GEN_FILE);
++	KUNIT_EXPECT_EQ(test, folio_lru_gen(folio), 1);
++	KUNIT_EXPECT_TRUE(test, folio_test_referenced(folio));
++
++	/* Already referenced executable folio keeps PG_referenced on further promotion. */
++	KUNIT_EXPECT_EQ(test, folio_update_gen(folio, 2, &type, VM_EXEC | VM_READ), 1);
++	KUNIT_EXPECT_EQ(test, type, LRU_GEN_FILE);
++	KUNIT_EXPECT_EQ(test, folio_lru_gen(folio), 2);
++	KUNIT_EXPECT_TRUE(test, folio_test_referenced(folio));
++
++	/* Non-executable clean folio only gets PG_referenced on first touch. */
++	__folio_clear_active(plain);
++	folio_clear_swapbacked(plain);
++	folio_clear_referenced(plain);
++	folio_clear_workingset(plain);
++	set_mask_bits(&plain->flags, LRU_GEN_MASK, 1UL << LRU_GEN_PGOFF);
++
++	KUNIT_EXPECT_EQ(test, folio_update_gen(plain, 1, &type, VM_READ), -1);
++	KUNIT_EXPECT_EQ(test, type, LRU_GEN_FILE);
++	KUNIT_EXPECT_EQ(test, folio_lru_gen(plain), 0);
++	KUNIT_EXPECT_TRUE(test, folio_test_referenced(plain));
++
++	rcu_read_unlock();
++
++	folio_clear_workingset(folio);
++	folio_clear_referenced(folio);
++	folio->flags &= ~LRU_GEN_MASK;
++	__free_pages(&folio->page, 0);
++
++	folio_clear_workingset(plain);
++	folio_clear_referenced(plain);
++	plain->flags &= ~LRU_GEN_MASK;
++	__free_pages(&plain->page, 0);
++}
++
+ static struct kunit_case mglru_port_test_cases[] = {
+ 	KUNIT_CASE(memcomp_test_mglru_exec_first_usage_promote),
+ 	KUNIT_CASE(memcomp_test_mglru_exec_excludes_anon_and_nonfile),
+ 	KUNIT_CASE(memcomp_test_mglru_unevictable_no_sort_shortcut),
++	KUNIT_CASE(memcomp_test_mglru_0028_keep_ref_on_isolate),
++	KUNIT_CASE(memcomp_test_mglru_0028_promote_sets_referenced),
+ 	{}
+ };
+ 

@@ -2,6 +2,19 @@
 
 本文件记录 houji-bore-kernel 的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased] — 2027-01-01（模块 v1.20.0：单刷 boot + 7.3/7.4 回移 + BBRv3/ROCCET + MGLRU 开机启用）
+
+### Added（新增）
+- 内核 0028–0036：移植 DesireKiss 的 Linux 7.3/7.4 回移（MGLRU 代码页优先保护、zsmalloc 锁外释放、F2FS/futex/uclamp 修复、17 项 v7.4 稳定性）
+- 内核 0035：新增 ROCCET 拥塞控制；BBRv3 换成 KABI 安全版（含 GENKSYMS 保护，KMI 零漂移）
+- 内核 0037–0041：Zstd v1.6.0 回移 + 4 个性能补丁（F2FS 拥塞 6ms、min_fsync 20、clear_page 16B、RCU WQ_UNBOUND）
+- 单刷 boot：内核对 zram/zsmalloc 返回 -EEXIST，vendor_boot 100% 不动；新增 GKI KMI/ABI 零漂移门禁
+- 模块开机自动启用 MGLRU（HyperOS 关掉后写回 0x3），TCP 拥塞优先 bbr3
+
+### Changed（变更）
+- 打包从 boot+vendor_boot 双镜像改为仅 boot.img；模块 v1.19.0 → v1.20.0（versionCode 12000）
+
+
 ## [Unreleased] — 2026-12-31（模块 v1.19.0：分层压缩回归 + 前台事件防抖 + 配置迁移）
 
 ### Added（新增）

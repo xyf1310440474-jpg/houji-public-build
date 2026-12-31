@@ -1,0 +1,498 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Tue, 29 Dec 2026 10:30:00 +0800
+Subject: [PATCH 23/23] mm: port Linux 7.3 MGLRU code folio and zsmalloc zs_free updates
+
+---
+diff --git a/include/linux/mm_inline.h b/include/linux/mm_inline.h
+index 6f2b4eb9aff79c2e571200f77ec9eaaf80351887..0d1b44203ec7433082c26d4273717ae94a92e747 100644
+--- a/include/linux/mm_inline.h
++++ b/include/linux/mm_inline.h
+@@ -259,7 +259,12 @@ static inline bool lru_gen_add_folio(struct lruvec *lruvec, struct folio *folio,
+ 	gen = lru_gen_from_seq(seq);
+ 	flags = (gen + 1UL) << LRU_GEN_PGOFF;
+ 	/* see the comment on MIN_NR_GENS about PG_active */
+-	set_mask_bits(&folio->flags, LRU_GEN_MASK | BIT(PG_active), flags);
++	if (folio_test_active(folio))
++		set_mask_bits(&folio->flags,
++			      LRU_GEN_MASK | LRU_REFS_MASK | BIT(PG_referenced) | BIT(PG_active),
++			      flags);
++	else
++		set_mask_bits(&folio->flags, LRU_GEN_MASK | BIT(PG_active), flags);
+ 
+ 	lru_gen_update_size(lruvec, folio, -1, gen);
+ 	/* for folio_rotate_reclaimable() */
+diff --git a/include/linux/mmzone.h b/include/linux/mmzone.h
+index 29298f82f56c314dd3095eebe4eddabcee9a8efe..c2c24666d3edabe8ffc3546f7dc5506c405cb4c9 100644
+--- a/include/linux/mmzone.h
++++ b/include/linux/mmzone.h
+@@ -401,6 +401,8 @@ enum {
+ 	NR_LRU_GEN_CAPS
+ };
+ 
++#define LRU_REFS_FLAGS		(BIT(PG_referenced) | BIT(PG_workingset))
++
+ #define MIN_LRU_BATCH		BITS_PER_LONG
+ #define MAX_LRU_BATCH		(MIN_LRU_BATCH * 64)
+ 
+diff --git a/mm/memcomp/tests/mglru_port_test.h b/mm/memcomp/tests/mglru_port_test.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a61bd3d1a27392df39ae1d2b43a55cf0cae0c3ec
+--- /dev/null
++++ b/mm/memcomp/tests/mglru_port_test.h
+@@ -0,0 +1,148 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _MM_MEMCOMP_TESTS_MGLRU_PORT_TEST_H
++#define _MM_MEMCOMP_TESTS_MGLRU_PORT_TEST_H
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++
++#include <kunit/test.h>
++#include <linux/mm.h>
++#include <linux/mm_inline.h>
++#include <linux/mmzone.h>
++#include <linux/page-flags.h>
++
++static void memcomp_test_mglru_exec_first_usage_promote(struct kunit *test)
++{
++	struct folio *folio = folio_alloc(GFP_KERNEL, 0);
++	unsigned long old_flags, vm_exec = VM_EXEC | VM_READ;
++
++	KUNIT_ASSERT_NOT_NULL(test, folio);
++	__folio_clear_active(folio);
++	folio_clear_swapbacked(folio);
++
++	rcu_read_lock();
++	KUNIT_ASSERT_EQ(test, folio_lru_gen(folio), -1);
++
++	/* Put folio on generation 0 (as lru_gen_add_folio would for a cold file page). */
++	set_mask_bits(&folio->flags, LRU_GEN_MASK, 1UL << LRU_GEN_PGOFF);
++	KUNIT_ASSERT_EQ(test, folio_lru_gen(folio), 0);
++
++	/* Non-executable file folio: first touch only sets PG_referenced, no promotion. */
++	old_flags = folio->flags;
++	KUNIT_EXPECT_EQ(test, folio_update_gen(folio, 1, VM_READ), -1);
++	KUNIT_EXPECT_TRUE(test, folio_test_referenced(folio));
++	KUNIT_EXPECT_FALSE(test, folio_test_workingset(folio));
++	KUNIT_EXPECT_EQ(test, folio_lru_gen(folio), 0);
++	folio->flags = old_flags;
++
++	/* Executable file folio: first touch promotes directly to the young generation. */
++	KUNIT_EXPECT_EQ(test, folio_update_gen(folio, 2, vm_exec), 0);
++	KUNIT_EXPECT_EQ(test, folio_lru_gen(folio), 2);
++	KUNIT_EXPECT_FALSE(test, folio_test_referenced(folio));
++	KUNIT_EXPECT_FALSE(test, folio_test_workingset(folio));
++
++	/* Subsequent touch on already-promoted folio updates gen and keeps workingset. */
++	KUNIT_EXPECT_EQ(test, folio_update_gen(folio, 3, vm_exec), 2);
++	KUNIT_EXPECT_EQ(test, folio_lru_gen(folio), 3);
++	KUNIT_EXPECT_FALSE(test, folio_test_workingset(folio));
++	rcu_read_unlock();
++
++	folio_clear_workingset(folio);
++	folio_clear_referenced(folio);
++	folio->flags &= ~LRU_GEN_MASK;
++	__free_pages(&folio->page, 0);
++}
++
++static void memcomp_test_mglru_exec_excludes_anon_and_nonfile(struct kunit *test)
++{
++	struct folio *folio = folio_alloc(GFP_KERNEL, 0);
++	unsigned long vm_exec = VM_EXEC | VM_READ | VM_SHARED;
++
++	KUNIT_ASSERT_NOT_NULL(test, folio);
++	__folio_clear_active(folio);
++
++	/* Helper rejects non-exec vm_flags. */
++	KUNIT_EXPECT_FALSE(test, is_exec_file_folio(folio, VM_READ));
++	KUNIT_EXPECT_TRUE(test, is_exec_file_folio(folio, vm_exec));
++
++	/* Swapbacked (anon/shmem) folios are on anon LRU -> folio_is_file_lru is 0. */
++	folio_set_swapbacked(folio);
++	KUNIT_EXPECT_FALSE(test, is_exec_file_folio(folio, vm_exec));
++
++	rcu_read_lock();
++	KUNIT_EXPECT_EQ(test, folio_update_gen(folio, 1, vm_exec), -1);
++	KUNIT_EXPECT_EQ(test, folio_lru_gen(folio), -1);
++	KUNIT_EXPECT_TRUE(test, folio_test_referenced(folio));
++	KUNIT_EXPECT_FALSE(test, folio_test_workingset(folio));
++	rcu_read_unlock();
++
++	folio_clear_referenced(folio);
++	folio_clear_swapbacked(folio);
++	__free_pages(&folio->page, 0);
++}
++
++static void memcomp_test_mglru_unevictable_no_sort_shortcut(struct kunit *test)
++{
++	struct folio *folio = folio_alloc(GFP_KERNEL, 0);
++	struct lruvec lruvec;
++	struct scan_control sc = { .gfp_mask = GFP_KERNEL, .reclaim_idx = MAX_NR_ZONES - 1 };
++	void *saved_next, *saved_prev;
++
++	KUNIT_ASSERT_NOT_NULL(test, folio);
++	memset(&lruvec, 0, sizeof(lruvec));
++	__folio_clear_active(folio);
++	folio_clear_swapbacked(folio);
++	folio_set_lru(folio);
++	folio->lru.next = &folio->lru;
++	folio->lru.prev = &folio->lru;
++	saved_next = folio->lru.next;
++	saved_prev = folio->lru.prev;
++
++	/* Encode gen 0 in flags as lru_gen_add_folio would. */
++	set_mask_bits(&folio->flags, LRU_GEN_MASK, 1UL << LRU_GEN_PGOFF);
++
++	/*
++	 * Simulate the real mlock race: PG_mlocked set, still on generation list,
++	 * PG_unevictable not yet set and mlock_count still 0.
++	 */
++	folio_set_mlocked(folio);
++	KUNIT_ASSERT_FALSE(test, folio_evictable(folio));
++	KUNIT_ASSERT_FALSE(test, folio_test_unevictable(folio));
++
++	/* Patched sort_folio must pass it through (return false) without touching lru list. */
++	KUNIT_EXPECT_FALSE(test, sort_folio(&lruvec, folio, &sc, 0));
++
++	KUNIT_EXPECT_PTR_EQ(test, folio->lru.next, (struct list_head *)saved_next);
++	KUNIT_EXPECT_PTR_EQ(test, folio->lru.prev, (struct list_head *)saved_prev);
++	KUNIT_EXPECT_EQ(test, folio_lru_gen(folio), 0);
++	KUNIT_EXPECT_FALSE(test, folio_test_unevictable(folio));
++	KUNIT_EXPECT_TRUE(test, folio_test_lru(folio));
++
++	folio_clear_mlocked(folio);
++	KUNIT_ASSERT_TRUE(test, folio_evictable(folio));
++
++	/* Now evictable again at min_seq -> sort_folio may return false (eligible to scan). */
++	KUNIT_EXPECT_FALSE(test, sort_folio(&lruvec, folio, &sc, 0));
++
++	folio->flags &= ~LRU_GEN_MASK;
++	folio_clear_lru(folio);
++	folio->lru.next = NULL;
++	folio->lru.prev = NULL;
++	__free_pages(&folio->page, 0);
++}
++
++static struct kunit_case mglru_port_test_cases[] = {
++	KUNIT_CASE(memcomp_test_mglru_exec_first_usage_promote),
++	KUNIT_CASE(memcomp_test_mglru_exec_excludes_anon_and_nonfile),
++	KUNIT_CASE(memcomp_test_mglru_unevictable_no_sort_shortcut),
++	{}
++};
++
++static struct kunit_suite mglru_port_test_suite = {
++	.name = "memcomp_mglru_v73_port",
++	.test_cases = mglru_port_test_cases,
++};
++
++kunit_test_suite(mglru_port_test_suite);
++
++#endif /* CONFIG_MEMCOMP_KUNIT_TEST */
++#endif /* _MM_MEMCOMP_TESTS_MGLRU_PORT_TEST_H */
+diff --git a/mm/memcomp/tests/zsmalloc_port_test.h b/mm/memcomp/tests/zsmalloc_port_test.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..126f44d3e2854bf31bb37062555dccb38101595b
+--- /dev/null
++++ b/mm/memcomp/tests/zsmalloc_port_test.h
+@@ -0,0 +1,137 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _MM_MEMCOMP_TESTS_ZSMALLOC_PORT_TEST_H
++#define _MM_MEMCOMP_TESTS_ZSMALLOC_PORT_TEST_H
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++
++#include <kunit/test.h>
++#include <linux/slab.h>
++#include <linux/zsmalloc.h>
++
++#define ZS_PORT_KUNIT_OBJS 512
++#define ZS_PORT_KUNIT_THREADS 4
++
++struct zs_port_kunit_ctx {
++	struct zs_pool *pool;
++	unsigned long *handles;
++	atomic_t next;
++	atomic_t ready;
++	atomic_t start;
++};
++
++static int zs_port_kunit_worker(void *data)
++{
++	struct zs_port_kunit_ctx *ctx = data;
++
++	atomic_inc(&ctx->ready);
++	while (!atomic_read(&ctx->start))
++		schedule_timeout_interruptible(1);
++
++	for (;;) {
++		int idx = atomic_inc_return(&ctx->next) - 1;
++
++		if (idx >= ZS_PORT_KUNIT_OBJS)
++			break;
++		/* Each index is claimed by exactly one worker via atomic_inc_return(). */
++		zs_free(ctx->pool, ctx->handles[idx]);
++		if ((idx & 7) == 7)
++			cond_resched();
++	}
++
++	atomic_inc(&ctx->ready);
++	return 0;
++}
++
++static void memcomp_test_zsmalloc_lockless_pages(struct kunit *test)
++{
++	struct zs_pool *pool = zs_create_pool("kunit-zs-v73");
++	struct task_struct *tasks[ZS_PORT_KUNIT_THREADS];
++	struct zs_port_kunit_ctx *ctx;
++	int i;
++
++	KUNIT_ASSERT_NOT_NULL(test, pool);
++	ctx = kunit_kzalloc(test, sizeof(*ctx), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, ctx);
++	ctx->handles = kunit_kcalloc(test, ZS_PORT_KUNIT_OBJS, sizeof(unsigned long), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, ctx->handles);
++	ctx->pool = pool;
++	atomic_set(&ctx->next, 0);
++	atomic_set(&ctx->ready, 0);
++	atomic_set(&ctx->start, 0);
++
++	for (i = 0; i < ZS_PORT_KUNIT_OBJS; i++) {
++		unsigned long h = zs_malloc(pool, 1024, GFP_KERNEL);
++
++		KUNIT_ASSERT_GT(test, h, 0UL);
++		ctx->handles[i] = h;
++	}
++	KUNIT_ASSERT_GT(test, zs_get_total_pages(pool), 0UL);
++
++	for (i = 0; i < ZS_PORT_KUNIT_THREADS; i++) {
++		tasks[i] = kthread_create(zs_port_kunit_worker, ctx, "zs-kunit-%d", i);
++		KUNIT_ASSERT_FALSE(test, IS_ERR(tasks[i]));
++		wake_up_process(tasks[i]);
++	}
++	while (atomic_read(&ctx->ready) != ZS_PORT_KUNIT_THREADS)
++		schedule_timeout_interruptible(1);
++	atomic_set(&ctx->start, 1);
++
++	while (atomic_read(&ctx->ready) < ZS_PORT_KUNIT_THREADS * 2)
++		schedule_timeout_interruptible(1);
++	for (i = 0; i < ZS_PORT_KUNIT_THREADS; i++)
++		kthread_stop(tasks[i]);
++
++	/* Flush deferred free pages (if any page lock trylock raced with compaction/migration). */
++	zs_compact(pool);
++	KUNIT_ASSERT_EQ(test, zs_get_total_pages(pool), 0UL);
++
++	zs_destroy_pool(pool);
++}
++
++static void memcomp_test_zsmalloc_partial_free_keeps_pool(struct kunit *test)
++{
++	struct zs_pool *pool = zs_create_pool("kunit-zs-part");
++	unsigned long *handles;
++	unsigned long pages;
++	int i;
++
++	KUNIT_ASSERT_NOT_NULL(test, pool);
++	handles = kunit_kcalloc(test, 64, sizeof(unsigned long), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, handles);
++
++	for (i = 0; i < 64; i++) {
++		handles[i] = zs_malloc(pool, 512, GFP_KERNEL);
++		KUNIT_ASSERT_GT(test, handles[i], 0UL);
++	}
++	pages = zs_get_total_pages(pool);
++	KUNIT_ASSERT_GT(test, pages, 0UL);
++
++	/* Free half: pool pages must not drop below required live objects. */
++	for (i = 0; i < 64; i += 2)
++		zs_free(pool, handles[i]);
++	KUNIT_ASSERT_GT(test, zs_get_total_pages(pool), 0UL);
++	KUNIT_ASSERT_LE(test, zs_get_total_pages(pool), pages);
++
++	/* Free remainder: all pages must return. */
++	for (i = 1; i < 64; i += 2)
++		zs_free(pool, handles[i]);
++	KUNIT_ASSERT_EQ(test, zs_get_total_pages(pool), 0UL);
++
++	zs_destroy_pool(pool);
++}
++
++static struct kunit_case zsmalloc_port_test_cases[] = {
++	KUNIT_CASE(memcomp_test_zsmalloc_lockless_pages),
++	KUNIT_CASE(memcomp_test_zsmalloc_partial_free_keeps_pool),
++	{}
++};
++
++static struct kunit_suite zsmalloc_port_test_suite = {
++	.name = "memcomp_zsmalloc_v73_port",
++	.test_cases = zsmalloc_port_test_cases,
++};
++
++kunit_test_suite(zsmalloc_port_test_suite);
++
++#endif /* CONFIG_MEMCOMP_KUNIT_TEST */
++#endif /* _MM_MEMCOMP_TESTS_ZSMALLOC_PORT_TEST_H */
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index cb84c6c81821a832b3cf0376b7e9a32d92803af4..8f9d2f3f9d31cf716d36102927fc89c3838bdc43 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -266,6 +266,11 @@ static bool memcomp_can_swap(struct scan_control *sc)
+  */
+ int vm_swappiness = 60;
+ 
++static inline bool is_exec_file_folio(struct folio *folio, unsigned long vm_flags)
++{
++	return (vm_flags & VM_EXEC) && folio_is_file_lru(folio);
++}
++
+ static void set_task_reclaim_state(struct task_struct *task,
+ 				   struct reclaim_state *rs)
+ {
+@@ -1619,7 +1624,7 @@ static enum folio_references folio_check_references(struct folio *folio,
+ 		/*
+ 		 * Activate file-backed executable folios after first usage.
+ 		 */
+-		if ((vm_flags & VM_EXEC) && folio_is_file_lru(folio))
++		if (is_exec_file_folio(folio, vm_flags))
+ 			return FOLIOREF_ACTIVATE;
+ 
+ 		return FOLIOREF_KEEP;
+@@ -3614,7 +3619,7 @@ static void shrink_active_list(unsigned long nr_to_scan,
+ 			 * IO, plus JVM can create lots of anon VM_EXEC folios,
+ 			 * so we ignore them here.
+ 			 */
+-			if ((vm_flags & VM_EXEC) && folio_is_file_lru(folio)) {
++			if (is_exec_file_folio(folio, vm_flags)) {
+ 				bool bypass = false;
+ 				trace_android_vh_folio_trylock_clear(folio);
+ 				nr_rotated += folio_nr_pages(folio);
+@@ -4157,7 +4162,6 @@ EXPORT_SYMBOL_GPL(lru_gen_caps);
+  *                          shorthand helpers
+  ******************************************************************************/
+ 
+-#define LRU_REFS_FLAGS	(BIT(PG_referenced) | BIT(PG_workingset))
+ 
+ #define DEFINE_MAX_SEQ(lruvec)						\
+ 	unsigned long max_seq = READ_ONCE((lruvec)->lrugen.max_seq)
+@@ -4689,13 +4693,23 @@ static bool positive_ctrl_err(struct ctrl_pos *sp, struct ctrl_pos *pv)
+  ******************************************************************************/
+ 
+ /* promote pages accessed through page tables */
+-static int folio_update_gen(struct folio *folio, int gen)
++static int folio_update_gen(struct folio *folio, int gen, unsigned long vm_flags)
+ {
+ 	unsigned long new_flags, old_flags = READ_ONCE(folio->flags);
+ 
+ 	VM_WARN_ON_ONCE(gen >= MAX_NR_GENS);
+ 	VM_WARN_ON_ONCE(!rcu_read_lock_held());
+ 
++	/*
++	 * Activate file-backed executable folios after first usage, just like
++	 * classical LRU, instead of only setting PG_referenced once.
++	 */
++	if (!folio_test_referenced(folio) && !folio_test_workingset(folio) &&
++	    !is_exec_file_folio(folio, vm_flags)) {
++		folio_set_referenced(folio);
++		return -1;
++	}
++
+ 	do {
+ 		/* lru_gen_del_folio() has isolated this page? */
+ 		if (!(old_flags & LRU_GEN_MASK)) {
+@@ -4974,7 +4988,7 @@ restart:
+ 		      !folio_test_swapcache(folio)))
+ 			folio_mark_dirty(folio);
+ 
+-		old_gen = folio_update_gen(folio, new_gen);
++		old_gen = folio_update_gen(folio, new_gen, args->vma->vm_flags);
+ 		if (old_gen >= 0 && old_gen != new_gen)
+ 			update_batch_size(walk, folio, old_gen, new_gen);
+ 	}
+@@ -5056,7 +5070,7 @@ static void walk_pmd_range_locked(pud_t *pud, unsigned long addr, struct vm_area
+ 		      !folio_test_swapcache(folio)))
+ 			folio_mark_dirty(folio);
+ 
+-		old_gen = folio_update_gen(folio, new_gen);
++		old_gen = folio_update_gen(folio, new_gen, vma->vm_flags);
+ 		if (old_gen >= 0 && old_gen != new_gen)
+ 			update_batch_size(walk, folio, old_gen, new_gen);
+ next:
+@@ -5594,6 +5608,10 @@ void lru_gen_look_around(struct page_vma_mapped_walk *pvmw)
+ 	if (spin_is_contended(pvmw->ptl))
+ 		return;
+ 
++	/* exclude special VMAs containing anon pages from COW */
++	if (pvmw->vma->vm_flags & VM_SPECIAL)
++		return;
++
+ 	/* avoid taking the LRU lock under the PTL when possible */
+ 	walk = current->reclaim_state ? current->reclaim_state->mm_walk : NULL;
+ 
+@@ -5644,7 +5662,7 @@ void lru_gen_look_around(struct page_vma_mapped_walk *pvmw)
+ 			folio_mark_dirty(folio);
+ 
+ 		if (walk) {
+-			old_gen = folio_update_gen(folio, new_gen);
++			old_gen = folio_update_gen(folio, new_gen, pvmw->vma->vm_flags);
+ 			if (old_gen >= 0 && old_gen != new_gen)
+ 				update_batch_size(walk, folio, old_gen, new_gen);
+ 
+@@ -5652,10 +5670,15 @@ void lru_gen_look_around(struct page_vma_mapped_walk *pvmw)
+ 		}
+ 
+ 		old_gen = folio_lru_gen(folio);
+-		if (old_gen < 0)
++		if (old_gen < 0) {
++			/* isolated for reclaim: flag for shrink_folio_list() */
+ 			folio_set_referenced(folio);
+-		else if (old_gen != new_gen)
++		} else if (old_gen != new_gen ||
++			   (is_exec_file_folio(folio, pvmw->vma->vm_flags) &&
++			    !folio_test_referenced(folio) &&
++			    !folio_test_workingset(folio))) {
+ 			folio_activate(folio);
++		}
+ 	}
+ 
+ 	arch_leave_lazy_mmu_mode();
+@@ -5828,15 +5851,9 @@ static bool sort_folio(struct lruvec *lruvec, struct folio *folio, struct scan_c
+ 
+ 	VM_WARN_ON_ONCE_FOLIO(gen >= MAX_NR_GENS, folio);
+ 
+-	/* unevictable */
+-	if (!folio_evictable(folio)) {
+-		success = lru_gen_del_folio(lruvec, folio, true);
+-		VM_WARN_ON_ONCE_FOLIO(!success, folio);
+-		folio_set_unevictable(folio);
+-		lruvec_add_folio(lruvec, folio);
+-		__count_vm_events(UNEVICTABLE_PGCULLED, delta);
+-		return true;
+-	}
++	/* unevictable: let it through and the generic path will cull it */
++	if (!folio_evictable(folio))
++		return false;
+ 
+ 	/* dirty lazyfree */
+ 	if (type == LRU_GEN_FILE && folio_test_anon(folio) && folio_test_dirty(folio)) {
+@@ -6127,11 +6144,9 @@ retry:
+ 	sc->nr_reclaimed += reclaimed;
+ 
+ 	list_for_each_entry_safe_reverse(folio, next, &list, lru) {
+-		if (!folio_evictable(folio)) {
+-			list_del(&folio->lru);
+-			folio_putback_lru(folio);
++		/* move_folios_to_lru() culls unevictable folios via folio_putback_lru() */
++		if (!folio_evictable(folio))
+ 			continue;
+-		}
+ 
+ 		if (folio_test_reclaim(folio) &&
+ 		    (folio_test_dirty(folio) || folio_test_writeback(folio))) {
+@@ -9367,3 +9382,7 @@ void check_move_unevictable_folios(struct folio_batch *fbatch)
+ 	}
+ }
+ EXPORT_SYMBOL_GPL(check_move_unevictable_folios);
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++#include "memcomp/tests/mglru_port_test.h"
++#endif

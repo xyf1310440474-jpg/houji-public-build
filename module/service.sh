@@ -19,6 +19,30 @@ while [ "$(getprop sys.boot_completed 2>/dev/null)" != 1 ]; do
 done
 sleep 5
 
+
+# MGLRU：HyperOS 开机脚本会把 /sys/kernel/mm/lru_gen/enabled 写成 0x0000，
+# 而 memcomp 的后台写回 / 主动回收（proactive）都依赖 lru_gen_enabled()；
+# 这里在系统起来后重新启用 0x3（=0x1 | 0x2），并把结果写日志。
+if [ "$(cfg ENABLE_MGLRU 1)" = 1 ]; then
+    _lru="/sys/kernel/mm/lru_gen/enabled"
+    if [ -w "$_lru" ]; then
+        _cur=$(cat "$_lru" 2>/dev/null)
+        case "$_cur" in
+            0x0000|0|0x0|"")
+                echo 0x3 > "$_lru" 2>/dev/null || true
+                logmain "MGLRU 已启用: ${_cur:-?} -> $(cat "$_lru" 2>/dev/null)"
+                ;;
+            *)
+                logmain "MGLRU 已是开启状态: $_cur"
+                ;;
+        esac
+    else
+        logmain "MGLRU 节点不可写或不存在，跳过"
+    fi
+else
+    logmain "MGLRU 启用已关闭（ENABLE_MGLRU=0）"
+fi
+
 logmain "==== service start v${MODULE_VER:-?} ===="
 
 if [ "$(cfg ENABLE_GPU 0)" = 1 ]; then
@@ -41,6 +65,14 @@ if [ "$(cfg ENABLE_PERF 0)" = 1 ]; then
     run_feature perf apply_perf
 else
     logmain "perf feature disabled"
+fi
+
+# 再兜底一次：HyperOS 性能服务/温控若在 perf 之后又把 lru_gen 归零，这里补回
+if [ "$(cfg ENABLE_MGLRU 1)" = 1 ] && [ -w /sys/kernel/mm/lru_gen/enabled ]; then
+    _cur2=$(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null)
+    case "$_cur2" in
+        0x0000|0|0x0|"") echo 0x3 > /sys/kernel/mm/lru_gen/enabled 2>/dev/null && logmain "MGLRU 二次兜底已启用" ;;
+    esac
 fi
 
 # CPU 内联调频守护（不依赖 Scene/FAS，直写 cpufreq 上限 + 游戏 cpuset）

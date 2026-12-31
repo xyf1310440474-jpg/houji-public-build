@@ -40,7 +40,7 @@ static bool houji_skip_named_module(const char *name)
 {
 	if (!name || !houji_skip_module_name(name, strlen(name)))
 		return false;
-	pr_info("houji: skipping %s load\\n", name);
+	pr_info("memcomp: skipping external module %s (handled in-kernel)\\n", name);
 	return true;
 }
 
@@ -53,7 +53,7 @@ static bool houji_skip_named_module(const char *name)
     assert src.count(anchor_check) == 1, "blacklisted 检查锚点不唯一: %d" % src.count(anchor_check)
     src = src.replace(
         anchor_check,
-        'if (houji_skip_named_module(info->name))\n\t\tgoto free_copy;\n\n\t' + anchor_check,
+        'if (houji_skip_named_module(info->name)) {\n\t\terr = -EEXIST;\n\t\tgoto free_copy;\n\t}\n\n\t' + anchor_check,
         1,
     )
 

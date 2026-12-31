@@ -1,0 +1,21 @@
+From 059262d116257e11fe35393d5655412df1131a76 Mon Sep 17 00:00:00 2001
+From: Sultan Alsawaf <sultan@kerneltoast.com>
+Date: Thu, 25 May 2023 21:17:48 -0700
+Subject: [PATCH] arm64: Align clear_page() to 16 bytes (6.1 backport)
+
+Adapted for Linux 6.1 where the entry label is SYM_FUNC_START(__pi_clear_page).
+---
+ arch/arm64/lib/clear_page.S | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm64/lib/clear_page.S b/arch/arm64/lib/clear_page.S
+--- a/arch/arm64/lib/clear_page.S
++++ b/arch/arm64/lib/clear_page.S
+@@ -13,6 +13,7 @@
+  * Parameters:
+  *	x0 - dest
+  */
++	.p2align 4
+ SYM_FUNC_START(__pi_clear_page)
+ 	mrs	x1, dczid_el0
+ 	tbnz	x1, #4, 2f	/* Branch if DC ZVA is prohibited */

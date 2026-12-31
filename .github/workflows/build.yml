@@ -1462,7 +1462,8 @@ jobs:
       #   的 6.1 移植 0001~0017。与 zram 强制互斥：ZRAM=n/ZSWAP=n，启用 MEMCOMP+ZSMALLOC+CRYPTO_ZSTD。
       # 关键：必须关闭 CONFIG_MODULE_SIG_PROTECT（自编译内核签名对不上原厂 system_dlkm，
       #   开着会先拒载 rfkill.ko → WiFi/蓝牙缺符号 → 卡开机动画；参考仓库已实证）。
-      # vendor_boot 的 zram/zsmalloc.ko 由打包阶段删除（双保险，见打包步骤）。
+      # 单刷 boot：内核 load_module() 对 zram/zsmalloc 返回 -EEXIST，vendor_boot 100% 不动；
+      # 配合 KMI 零漂移门禁保证内置 zs_* 符号 CRC 与 stock 一致（见打包/KMI 步骤）。
       - name: 集成 memcomp（参考 devil966 方案，替换旧探路补丁）
         if: ${{ inputs.use_memcomp == true }}
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -1529,17 +1530,17 @@ jobs:
             sed -i '/"drivers\/block\/zram\/zram.ko",/d; /"mm\/zsmalloc.ko",/d' "$ML"
           done
 
-          # ---- 4. 内核侧短路弃载（zram/zsmalloc 按名跳过）——与 vendor_boot 删 .ko 双保险 ----
+          # ---- 4. 内核侧短路弃载（zram/zsmalloc 返回 -EEXIST；AOSP libmodprobe 视为已加载成功）----
           MC_MOD="$COMMON/kernel/module/main.c"
           if [ -f "$MC_MOD" ]; then
             python3 "$GITHUB_WORKSPACE/scripts/memcomp_fixes/skip_builtin_modules.py" "$MC_MOD" \
               || { echo "::error::短路弃载注入失败（锚点不匹配）"; exit 1; }
-            echo "[+] 短路弃载已注入（vendor_boot 若残留 zram/zsmalloc.ko 也不会加载）"
+            echo "[+] -EEXIST 短路弃载已注入（单刷 boot，vendor_boot 不动）"
           else
             echo "::warning::kernel/module/main.c 不存在，跳过短路弃载"
           fi
 
-          echo "[+] memcomp 集成完成（17 补丁 + 配置 + modules.bzl + 短路弃载）"
+          echo "[+] memcomp 集成完成（0001~0041 补丁 + 配置 + modules.bzl + -EEXIST 短路弃载）"
 
       - name: 添加 BBG 基带保护补丁
         if: inputs.use_bbg
@@ -1634,11 +1635,12 @@ jobs:
           KVER="${{ inputs.kernel_version }}"
           AVER="${{ inputs.android_version }}"
 
-          # ---------- BBRv3 补丁：按版本分派（来自 WildKernels/kernel_patches） ----------
+          # ---------- BBRv3 补丁：按版本分派（6.1 用仓库内置 KABI 安全版，含 GENKSYMS 保护）
+          BBR3_LOCAL="$GITHUB_WORKSPACE/scripts/net_bbrv3/bbrv3_android14-6.1.patch"
           case "$AVER-$KVER" in
             android12-5.10) BBR3_PATCH="$BBR3_DIR/0001-net-tcp-backport-BBRv3-to-android12-5.10.patch" ;;
             android13-5.15) BBR3_PATCH="$BBR3_DIR/0001-net-tcp-backport-BBRv3-to-android13-5.15.patch" ;;
-            android14-6.1)  BBR3_PATCH="$BBR3_DIR/0001-net-tcp-backport-BBRv3-to-android14-6.1.patch" ;;
+            android14-6.1)  if [ -f "$BBR3_LOCAL" ]; then BBR3_PATCH="$BBR3_LOCAL"; else BBR3_PATCH="$BBR3_DIR/0001-net-tcp-backport-BBRv3-to-android14-6.1.patch"; fi ;;
             android15-6.6)  BBR3_PATCH="$BBR3_DIR/0001-net-tcp-backport-BBRv3-to-android15-6.6.patch" ;;
             *) BBR3_PATCH="" ;;
           esac
@@ -1709,9 +1711,12 @@ jobs:
           done
           set_config CONFIG_IP_SET_MAX 65534
 
-          # TCP 拥塞控制算法：已打 BBRv3 补丁的版本默认 bbr3，其余默认 bbr
+          # TCP 拥塞控制算法：默认全开（17 经典 + BBR3 + ROCCET，按 Kconfig 是否存在逐项写）
           for cfg in TCP_CONG_ADVANCED TCP_CONG_BBR TCP_CONG_CUBIC \
-            TCP_CONG_BIC TCP_CONG_WESTWOOD TCP_CONG_HTCP; do
+            TCP_CONG_BIC TCP_CONG_WESTWOOD TCP_CONG_HTCP TCP_CONG_HSTCP \
+            TCP_CONG_HYBLA TCP_CONG_VEGAS TCP_CONG_NV TCP_CONG_SCALABLE \
+            TCP_CONG_LP TCP_CONG_VENO TCP_CONG_YEAH TCP_CONG_ILLINOIS \
+            TCP_CONG_DCTCP TCP_CONG_CDG; do
             set_config "CONFIG_$cfg" y
           done
           if [ -n "$BBR3_PATCH" ]; then
@@ -1721,6 +1726,16 @@ jobs:
           else
             set_config CONFIG_DEFAULT_BBR y
             set_config CONFIG_DEFAULT_TCP_CONG '"bbr"'
+          fi
+          # ROCCET（Linux 7.4 回移，补丁 0035 引入；非 memcomp 构建无此 Kconfig 则跳过）
+          if grep -q '^config TCP_CONG_ROCCET' net/ipv4/Kconfig; then
+            set_config CONFIG_TCP_CONG_ROCCET y
+          fi
+          # 默认队列调度：fq（配合 BBRv3）；仅当 Kconfig 有 NET_SCH_DEFAULT/DEFAULT_FQ
+          if grep -q '^config NET_SCH_DEFAULT' net/sched/Kconfig && grep -q '^config DEFAULT_FQ' net/sched/Kconfig; then
+            set_config CONFIG_NET_SCH_DEFAULT y
+            set_config CONFIG_DEFAULT_FQ y
+            set_config CONFIG_DEFAULT_NET_SCH '"fq"'
           fi
 
           # 流量整形 Qdisc + 连接标记 + TTL/HopLimit + WireGuard
@@ -2236,6 +2251,51 @@ jobs:
           retention-days: 7
           compression-level: 9
 
+      - name: GKI KMI / ABI 零漂移门禁（memcomp 内置符号含 zs_*）
+        if: inputs.use_memcomp == true
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          set -euo pipefail
+          SYMVERS=$(find -L bazel-bin/common -maxdepth 5 -name 'Module.symvers' -type f | head -n1 || true)
+          STG=$(find -L common -maxdepth 4 -name 'abi_gki_aarch64.stg' -type f -size +0 | head -n1 || true)
+          if [ -z "$SYMVERS" ] || [ ! -f "$SYMVERS" ]; then
+            echo "::error::Module.symvers 未找到，无法执行 KMI/ABI 门禁"
+            find -L bazel-bin -maxdepth 4 -name 'Module.symvers' -o -name '*.symvers' 2>/dev/null | head -20 || true
+            exit 1
+          fi
+          if [ -z "$STG" ] || [ ! -f "$STG" ]; then
+            echo "::error::stock abi_gki_aarch64.stg 未找到，无法执行 KMI/ABI 门禁"
+            find -L common -maxdepth 4 -name 'abi_gki_*.stg' 2>/dev/null | head -20 || true
+            exit 1
+          fi
+          echo "[*] Module.symvers: $SYMVERS"
+          echo "[*] stock ABI stg : $STG"
+          awk -F'\t' 'NF>=2 && $1 ~ /^0x/ {print $2"\t"$1}' "$SYMVERS" | LC_ALL=C sort -u > /tmp/ours.tsv
+          awk '
+            /^elf_symbol \{/ {insym=1; nm=""; crc=""; next}
+            insym && /^[[:space:]]*name:[[:space:]]*"/ {nm=$0; sub(/.*name:[[:space:]]*"/, "", nm); sub(/".*/, "", nm); next}
+            insym && /^[[:space:]]*crc:[[:space:]]*0x/ {crc=$2; next}
+            insym && /^\}/ {if (nm != "" && crc != "") print nm"\t"crc; insym=0; next}
+          ' "$STG" | LC_ALL=C sort -u > /tmp/stock.tsv
+          for f in /tmp/ours.tsv /tmp/stock.tsv; do
+            perl -F'\t' -lane 'printf "%s\t0x%08x\n", $F[0], hex($F[1]) if @F >= 2' "$f" \
+              | LC_ALL=C sort -u > "$f.norm" && mv "$f.norm" "$f"
+          done
+          LC_ALL=C join -t $'\t' -1 1 -2 1 /tmp/ours.tsv /tmp/stock.tsv > /tmp/joined.tsv || true
+          COMPARED=$(wc -l < /tmp/joined.tsv)
+          awk -F'\t' '$2!=$3' /tmp/joined.tsv > /tmp/drift.tsv || true
+          DRIFTED=$(wc -l < /tmp/drift.tsv)
+          echo "[*] 内置 zsmalloc 导出符号："
+          grep -E '^zs_(create_pool|destroy_pool|malloc|free|map_object|unmap_object|obj_write|compact_slice)\t' /tmp/ours.tsv || true
+          echo "[*] ABI Gate: compared ${COMPARED} stock GKI symbols, drifted = ${DRIFTED}"
+          if [ "${DRIFTED}" -gt 0 ]; then
+            echo "::error::${DRIFTED} 个 KMI 符号 CRC 相对 stock GKI ABI 漂移，拒绝打包："
+            head -n 60 /tmp/drift.tsv || true
+            [ -n "${GITHUB_STEP_SUMMARY:-}" ] && { echo "" >> "$GITHUB_STEP_SUMMARY"; echo "### KMI/ABI 门禁失败：${DRIFTED}/${COMPARED} 符号 CRC 漂移" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"; head -n 60 /tmp/drift.tsv >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"; }
+            exit 1
+          fi
+          echo "[+] ABI Gate PASSED: 0 of ${COMPARED} KMI symbol CRCs changed"
+
       - name: 还原 LZ4 符号官方 CRC（修复 ZRAM 补丁栈导致的厂商模块 CRC 拒载）
         # 只在启用 zram 时执行：未启用时 lib/lz4 随 zram 仍为模块，Image 内无 LZ4 导出符号。
         # 原理：zram 补丁栈改了 LZ4 符号上下文 → genksyms 产出新 CRC → HyperOS 厂商模块
@@ -2302,10 +2362,10 @@ jobs:
           echo "已注入 tweaks 模块：$(du -sh "$ANYKERNEL3/tweaks-module" | cut -f1)"
           tail -5 "$ANYKERNEL3/anykernel.sh"
 
-      - name: 打包 memcomp 单包（boot.img + vendor_boot.img，重打包自原厂镜像）
-        # 核心：把 memcomp Image 塞进原厂 boot.img，并删除原厂 vendor_boot 的 zram/zsmalloc.ko，
-        # 两个镜像一起打进 AnyKernel3，刷一次同时更新 boot + vendor_boot 分区。
-        # 双保险：内核侧短路弃载 + vendor_boot 物理删 .ko + cmdline module_blacklist。
+      - name: 打包 memcomp 单包（单刷 boot.img，不改 vendor_boot）
+        # 核心：把 memcomp Image 塞进原厂 boot.img，只刷 boot_a；vendor_boot 原封不动。
+        # 内核侧 load_module() 对 zram/zsmalloc 返回 -EEXIST（AOSP libmodprobe 视为已加载成功），
+        # 配合 KMI 零漂移门禁保证内置 zs_* 符号 CRC 与 stock 一致，vendor 模块继续可用。
         if: inputs.use_memcomp == true
         env:
           BASE_IMG_URL: https://github.com/xyf1310440474-jpg/houji-public-build/releases/download/memcomp-base-images
@@ -2314,28 +2374,20 @@ jobs:
           IMG="$GITHUB_WORKSPACE/Image"
           [ -f "$IMG" ] || { echo "::error::Image 不存在，无法打包"; exit 1; }
           WORK=$(mktemp -d)
-          echo "下载原厂 stock boot.img / vendor_boot.img ..."
+          echo "下载原厂 stock boot.img ..."
           curl -fL --retry 5 --retry-delay 3 -o "$WORK/stock_boot.img" "$BASE_IMG_URL/stock_boot.img"
-          curl -fL --retry 5 --retry-delay 3 -o "$WORK/stock_vendor_boot.img" "$BASE_IMG_URL/vendor_boot.img"
-          echo "stock 镜像校验:"; sha256sum "$WORK/stock_boot.img" "$WORK/stock_vendor_boot.img"
-          for f in "$WORK/stock_boot.img" "$WORK/stock_vendor_boot.img"; do
-            sz=$(wc -c < "$f"); [ "$sz" = "100663296" ] || { echo "::error::$f 大小异常: $sz"; exit 1; }
-          done
-          echo "=== boot-repack: 原厂 boot + memcomp Image + module_blacklist ==="
+          echo "stock 镜像校验:"; sha256sum "$WORK/stock_boot.img"
+          sz=$(wc -c < "$WORK/stock_boot.img"); [ "$sz" = "100663296" ] || { echo "::error::stock_boot.img 大小异常: $sz"; exit 1; }
+          echo "=== boot-repack: 原厂 boot + memcomp Image（保留原 cmdline，不动 vendor_boot）==="
           python3 scripts/memcomp_pack/boot_tool.py boot-repack \
-            --src "$WORK/stock_boot.img" --kernel "$IMG" \
-            --cmdline "module_blacklist=zram,zsmalloc" --out "$ANYKERNEL3/boot.img"
-          echo "=== vendor-repack: 原厂 vendor_boot 删 zram/zsmalloc.ko ==="
-          python3 scripts/memcomp_pack/boot_tool.py vendor-repack \
-            --src "$WORK/stock_vendor_boot.img" --out "$ANYKERNEL3/vendor_boot.img"
-          # boot_tool 的临时解包目录 lz4tmp 在 --out 同级，用完删掉（否则打进刷机包，200MB+）
-          rm -rf "$ANYKERNEL3/lz4tmp"
-          echo "=== anykernel.sh 改为 flash_generic boot + vendor_boot ==="
+            --src "$WORK/stock_boot.img" --kernel "$IMG" --out "$ANYKERNEL3/boot.img"
+          rm -rf "$ANYKERNEL3/lz4tmp" "$ANYKERNEL3/vendor_boot.img"
+          echo "=== anykernel.sh 改为仅 flash_generic boot ==="
           python3 scripts/memcomp_pack/patch_anykernel.py "$ANYKERNEL3/anykernel.sh"
-          ls -l "$ANYKERNEL3/boot.img" "$ANYKERNEL3/vendor_boot.img"
+          ls -l "$ANYKERNEL3/boot.img"
           grep -nE 'flash_generic (boot|vendor_boot)' "$ANYKERNEL3/anykernel.sh"
           rm -rf "$WORK"
-          echo "[+] memcomp 单包打包完成（boot.img + vendor_boot.img 一次刷）"
+          echo "[+] memcomp 单包打包完成（仅 boot.img，vendor_boot 不动）"
 
       - name: 创建 AnyKernel3 压缩包
         if: inputs.artifact_upload_mode == '上传全部'
