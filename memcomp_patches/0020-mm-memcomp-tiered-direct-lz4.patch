@@ -650,20 +650,15 @@ diff --git a/mm/memcomp/swapoff.h b/mm/memcomp/swapoff.h
  		if (view.member)
  			view.member->payload_charge = charged;
  		mc16_payload_account(MC16_SWAPPED, old.length, state, payload->bytes);
-@@ -89,10 +91,12 @@
+@@ -89,6 +91,7 @@
  	struct mc16_view view;
  	unsigned long handle = 0;
  	unsigned int bytes = 0;
-+	unsigned int codec = MC16_CODEC_ZSTD;
++	u8 codec = MC16_CODEC_ZSTD;
  	swp_entry_t swap;
  	u64 word;
  	u16 length;
- 	u8 pool = 0;
-+	u8 codec = MC16_CODEC_ZSTD;
- 	void *buf;
- 	int ret;
- 
-@@ -111,6 +115,7 @@
+@@ -111,6 +114,7 @@
  	}
  	word = *view.word;
  	length = *view.length;
@@ -671,7 +666,7 @@ diff --git a/mm/memcomp/swapoff.h b/mm/memcomp/swapoff.h
  	if (!mc16_swap_decode(word, length, &fields)) {
  		ret = -EIO;
  		goto out_unlock;
-@@ -147,7 +152,7 @@
+@@ -147,7 +151,7 @@
  		void *page = kmalloc(PAGE_SIZE, GFP_NOFS | __GFP_NOWARN);
  
  		ret = page ? memcomp_decode_slot(buf, true, fields.byte_offset,
@@ -680,7 +675,7 @@ diff --git a/mm/memcomp/swapoff.h b/mm/memcomp/swapoff.h
  		kfree(buf);
  		buf = page;
  		if (ret) {
-@@ -155,11 +160,12 @@
+@@ -155,11 +159,12 @@
  			goto out_failed;
  		}
  	}
