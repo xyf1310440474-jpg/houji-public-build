@@ -544,6 +544,53 @@ diff --git a/mm/memcomp/storage.h b/mm/memcomp/storage.h
  			return -EINVAL;
  	}
  	request = (struct mc16_reserve_request) {
+diff --git a/mm/memcomp/swapoff.h b/mm/memcomp/swapoff.h
+--- a/mm/memcomp/swapoff.h
++++ b/mm/memcomp/swapoff.h
+@@ -23,6 +23,7 @@
+ 	struct mc16_swap_fields old;
+ 	struct mc16_view view;
+ 	unsigned int state;
++	unsigned int codec = MC16_CODEC_ZSTD;
+ 	u32 charged = 0;
+ 	u16 length;
+ 	int ret = 0;
+@@ -111,6 +112,7 @@
+ 	}
+ 	word = *view.word;
+ 	length = *view.length;
++	codec = mc16_flags_codec(*view.flags);
+ 	if (!mc16_swap_decode(word, length, &fields)) {
+ 		ret = -EIO;
+ 		goto out_unlock;
+@@ -147,7 +149,7 @@
+ 		void *page = kmalloc(PAGE_SIZE, GFP_NOFS | __GFP_NOWARN);
+ 
+ 		ret = page ? memcomp_decode_slot(buf, true, fields.byte_offset,
+-						fields.length, page) : -ENOMEM;
++						fields.length, page, codec) : -ENOMEM;
+ 		kfree(buf);
+ 		buf = page;
+ 		if (ret) {
+diff --git a/mm/memcomp/writeback.h b/mm/memcomp/writeback.h
+--- a/mm/memcomp/writeback.h
++++ b/mm/memcomp/writeback.h
+@@ -7,6 +7,7 @@
+ 	struct mc16_slot *slot;
+ 	u64 word;
+ 	u16 length;
++	u16 flags;
+ };
+ 
+ /* Only old payload ownership, never a borrowed record/member pointer. */
+@@ -37,6 +38,7 @@
+ 		return false;
+ 	*snapshot = (struct mc16_writeback) {
+ 		.slot = ref->slot, .word = *view.word, .length = *view.length,
++		.flags = *view.flags,
+ 	};
+ 	*view.flags = (*view.flags & ~MC16_STATE_MASK) | MC16_WRITEBACK;
+ 	mc16_fifo_transition(ref, MC16_STORED, MC16_WRITEBACK);
 diff --git a/mm/memcomp/writeback_batch.h b/mm/memcomp/writeback_batch.h
 --- a/mm/memcomp/writeback_batch.h
 +++ b/mm/memcomp/writeback_batch.h
