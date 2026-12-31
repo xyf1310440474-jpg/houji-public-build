@@ -131,8 +131,8 @@ freq_is_game() {
     case "$_pkg" in
         com.tencent.tmgp.*|com.miHoYo.*|com.HoYoverse.*|com.kurogame.*|com.netease.dwrg*|com.pubg.*|com.tencent.ig|com.garena.game.*|com.levelinfinite.sgame*|com.microsoft.minecraft*|com.riotgames.*) return 0 ;;
     esac
-    # 统一名单：threads.conf 游戏段 + GPU_GAME_PKGS + FREQ_GAME_PKGS（后者兼容旧配置）
-    _list="$(cfg GPU_GAME_PKGS '')","$(cfg FREQ_GAME_PKGS '')"
+    # 统一名单：threads.conf 游戏段 + FREQ_GAME_PKGS
+    _list="$(cfg FREQ_GAME_PKGS '')"
     _tconf=/data/adb/houji-tweaks/threads.conf
     if [ -r "$_tconf" ]; then
         _ing=0
@@ -194,36 +194,41 @@ freq_status() {
 }
 
 # ---------- 守护：游戏进出切档 ----------
-freq_daemon() {
+freq_daemon_init() {
     log freq "daemon start profile=$(cfg FREQ_PROFILE default) poll=$(cfg FREQ_POLL_SEC 2)s"
     freq_backup
-    _ingame=0
-    _off_ticks=0
-    while :; do
-        freq_enabled || { sleep 5; continue; }
+    _FRQ_INGAME=0
+    _FRQ_OFF=0
+    return 0
+}
+
+freq_tick() {
+    if freq_enabled; then
         if freq_is_game; then
-            _off_ticks=0
-            if [ "$_ingame" = 0 ]; then
-                _ingame=1
+            _FRQ_OFF=0
+            if [ "$_FRQ_INGAME" = 0 ]; then
+                _FRQ_INGAME=1
                 freq_apply_freq game
                 freq_apply_tl game
             fi
         else
-            # 退出滞后：连续 20 秒非游戏才还原，避免瞬态事件导致反复切档
-            if [ "$_ingame" = 1 ]; then
-                _off_ticks=$((_off_ticks + 1))
-                if [ "$_off_ticks" -ge 10 ]; then
-                    _ingame=0
-                    _off_ticks=0
+            # 退出滞后：连续 20 秒非游戏才还原，避免瞬态事件反复切档
+            if [ "$_FRQ_INGAME" = 1 ]; then
+                _FRQ_OFF=$((_FRQ_OFF + 1))
+                if [ "$_FRQ_OFF" -ge 10 ]; then
+                    _FRQ_INGAME=0
+                    _FRQ_OFF=0
                     freq_apply_freq normal
                     freq_apply_tl restore
                 fi
             fi
         fi
         if screen_is_on; then
-            sleep "$(cfg FREQ_POLL_SEC 2)" 2>/dev/null || sleep 2
+            _FRQ_NEXT=$(( $(_poll_now) + $(cfg FREQ_POLL_SEC 2) ))
         else
-            sleep 30
+            _FRQ_NEXT=$(( $(_poll_now) + 30 ))
         fi
-    done
+    else
+        _FRQ_NEXT=$(( $(_poll_now) + 5 ))
+    fi
 }

@@ -30,7 +30,7 @@ logmain() {
     printf '%s %s\n' "$(date '+%m-%d %H:%M:%S')" "$*" >> "$LOG_DIR/main.log" 2>/dev/null
 }
 trim_log() {
-    for _f in main susfs bore gpu thermal info; do
+    for _f in main susfs bore info; do
         [ -f "$LOG_DIR/$_f.log" ] || continue
         tail -n 200 "$LOG_DIR/$_f.log" > "$LOG_DIR/$_f.log.t" 2>/dev/null &&
             mv -f "$LOG_DIR/$_f.log.t" "$LOG_DIR/$_f.log" 2>/dev/null
@@ -44,7 +44,7 @@ load_conf() {
 }
 # cfg <KEY> <默认值>
 # 原来每次都 sed | tail 读配置文件 —— 两个进程，su 通道下 20~40ms。
-# thermal_status / gpu_status / cmd_json 里一共几十处 cfg()，光这一项就上秒。
+# status / cmd_json 里一共几十处 cfg()，光这一项就上秒。
 # 现在先查 conf_bulk 已经解析好的 C_<KEY>（纯变量），未命中才回退到文件读取
 # （conf_set 之后需要重新 conf_bulk 才能看到新值，调用方已经在这么做）。
 _CFG_CACHE_OK=0
@@ -396,22 +396,7 @@ daemon_alive() {
     return 0
 }
 
-# ---------- 冲突检测 ----------
-# 别的模块也在接管 GPU/kgsl 时，本模块的 GPU 部分主动让位，
-# 避免两边每 0.3s 互相覆盖、越调越卡。
-gpu_conflict() {
-    for _d in /data/adb/modules/*; do
-        [ -d "$_d" ] || continue
-        case "${_d##*/}" in
-            houji_tweaks|houji-tweaks) continue ;;
-        esac
-        if grep -qiE 'gpu|kgsl|adreno|boost' "$_d/module.prop" 2>/dev/null; then
-            printf '%s' "${_d##*/}"
-            return 0
-        fi
-    done
-    return 1
-}
+
 
 # ---------- r4：亮屏判断 / 前台包共享缓存（替代各守护各自 dumpsys） ----------
 # 亮屏：读 DRM DPMS（内建 read，零 fork）；节点不存在时按亮屏处理（保持旧行为）

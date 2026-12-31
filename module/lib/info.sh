@@ -70,13 +70,9 @@ info_status() {
     echo "平台   : $(getprop ro.board.platform 2>/dev/null)"
     echo "内核   : $(uname -r)"
     echo "配置   : $CONF"
-    echo "守护   : gpu=$(daemon_alive gpu && echo run || echo stop) thermal=$(daemon_alive thermal && echo run || echo stop)"
+    echo "守护   : poll=$(daemon_alive poll && echo run || echo stop) fg=$(daemon_alive fg && echo run || echo stop)"
     echo
     bore_status 2>/dev/null
-    echo
-    gpu_status 2>/dev/null
-    echo
-    thermal_status 2>/dev/null
     echo
     info_zram
     info_memcomp
@@ -91,13 +87,15 @@ info_write() { info_status > "$DATA_DIR/status.txt" 2>/dev/null; }
 # 每次轮询都要 fork 一整个 shell 跑 tweaks status，su 通道下单次 1.8 秒，
 # 4 秒一轮的轮询直接把 WebView 的 JNI 通道占满，用户点开关就卡。
 # 改成守护进程在后台慢慢算、写文件，页面只读文件（一次 cat，毫秒级）。
-info_daemon() {
-    _iv=$(cfg INFO_REFRESH_SEC 60); is_num "$_iv" || _iv=60
-    [ "$_iv" -lt 15 ] && _iv=15
-    log info "daemon start interval=${_iv}s"
-    while :; do
-        info_status > "$DATA_DIR/status.txt.tmp" 2>/dev/null &&
-            mv -f "$DATA_DIR/status.txt.tmp" "$DATA_DIR/status.txt" 2>/dev/null
-        sleep "$_iv"
-    done
+info_daemon_init() {
+    _INFO_IV=$(cfg INFO_REFRESH_SEC 60); is_num "$_INFO_IV" || _INFO_IV=60
+    [ "$_INFO_IV" -lt 15 ] && _INFO_IV=15
+    log info "daemon start interval=${_INFO_IV}s"
+    return 0
+}
+
+info_tick() {
+    info_status > "$DATA_DIR/status.txt.tmp" 2>/dev/null &&
+        mv -f "$DATA_DIR/status.txt.tmp" "$DATA_DIR/status.txt" 2>/dev/null
+    _INFO_NEXT=$(( $(_poll_now) + _INFO_IV ))
 }

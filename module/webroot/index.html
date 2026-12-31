@@ -251,30 +251,6 @@ pre{
   <p class="hint" id="bore-hint">—</p>
 </section>
 
-<!-- GPU 场景 -->
-<section class="card">
-  <div class="cardhead">
-    <div>
-      <h2>GPU 场景<span class="pill">Adreno</span></h2>
-      <p class="dim small">进游戏抬频率地板，退出后自动恢复。系统会覆盖写入，本模块持续校验拉回。</p>
-    </div>
-    <label class="sw"><input type="checkbox" id="sw-gpu" data-feature="gpu"><i></i></label>
-  </div>
-
-  <div class="field">
-    <label>游戏时的频率地板</label>
-    <select id="floor"></select>
-    <p class="hint" id="gpu-table">—</p>
-  </div>
-
-  <div class="field">
-    <label>游戏名单</label>
-    <p class="hint" id="pkgs-hint">统一来自 threads.conf 的游戏段（GPU/CPU调频/线程绑核共用一份）。编辑：/data/adb/houji-tweaks/threads.conf，守护自动热加载。</p>
-  </div>
-
-  <div class="grid3" id="gpu-metrics"></div>
-</section>
-
 <!-- CPU 内联调频 -->
 <section class="card">
   <div class="cardhead">
@@ -386,28 +362,6 @@ pre{
   <p class="hint" id="perf-hint">—</p>
 </section>
 
-<!-- 温控护栏 -->
-<section class="card">
-  <div class="cardhead">
-    <div>
-      <h2>温控护栏</h2>
-      <p class="dim small">超过阈值主动降 GPU 地板，避免「锁高频 → 更热 → 被系统砍更狠」。</p>
-    </div>
-    <label class="sw"><input type="checkbox" id="sw-thermal" data-feature="thermal"><i></i></label>
-  </div>
-
-  <div class="tempbox">
-    <div class="row between"><span class="dim small">GPU 温度</span><b id="tempv">--</b></div>
-    <div class="tbar"><i id="tempbar"></i></div>
-  </div>
-
-  <div class="field">
-    <label>限制阈值 <b id="limitv">78</b> °C</label>
-    <input type="range" id="limit" min="60" max="95" step="1" value="78">
-  </div>
-  <p class="hint" id="thermal-hint">—</p>
-</section>
-
 <!-- SUSFS -->
 <section class="card">
   <div class="cardhead">
@@ -458,8 +412,6 @@ pre{
       <button data-l="main" class="on">main</button>
       <button data-l="susfs">susfs</button>
       <button data-l="bore">bore</button>
-      <button data-l="gpu">gpu</button>
-      <button data-l="thermal">thermal</button>
     </div>
     <pre id="logbody">加载中…</pre>
   </div>
@@ -508,7 +460,7 @@ var DEMO_DATA = {
   module: { id: 'houji_tweaks', ver: 'v1.1.5' },
   device: { model: 'Xiaomi 14', code: 'houji', android: '15', platform: 'pineapple', kernel: '6.1.138-android14-11-g0c3d559bcd85-ab14529422' },
   cfg: {
-    susfs: 1, bore: 1, gpu: 1, thermal: 1, info: 1, perf: 1,
+    susfs: 1, bore: 1, info: 1, perf: 1,
     zram: 0, zram_algo: 'default',
     memcomp: { available: false, algo: '', stat: '' },
     bore: 0,
@@ -519,23 +471,12 @@ var DEMO_DATA = {
     freqtable: 'powersave:1248000,1612800,1075200,2112000,364800,499200,499200,787200|balance:1804800,2438400,1675200,2630400,787200,729600,729600,787200|performance:1804800,2841600,1675200,2995200,1017600,1075200,960000,1017600|fast:1804800,2956800,2572800,3052800,1017600,1286400,1286400,1593600',
     susfs_release: '6.1.138-android14-11-g0c3d559bcd85-ab14529422',
     susfs_version: '#1 SMP PREEMPT Wed Dec  3 02:05:30 UTC 2025',
-    bore_profile: 'default', gpu_floor_mhz: 0,
-    gpu_pkgs: 'com.miHoYo.Yuanshen,com.tencent.tmgp.sgame',
-    gpu_poll: 3, gpu_delay: 8, gpu_idle_poll: 10, thermal_limit: 78, thermal_release: 20, thermal_poll: 5
+    bore_profile: 'default'
   },
-  gpu: {
-    present: 1, susfs_bin: 1, bore_ok: 1, gpu_daemon: 1, thermal_daemon: 1,
-    min_pwrlevel: 1, max_pwrlevel: 0, cur_freq: 900000000, min_freq: 900000000, max_freq: 1000000000,
-    governor: 'msm-adreno-tz', busy: '68', idle_timer: 80, floor_lv: 1, ceiling: null,
-    max_mhz: 1000, auto_floor_mhz: 700,
-    avail_node: '/sys/class/kgsl/kgsl-3d0/devfreq/available_frequencies',
-    levels: [
-      { lv: 0, hz: 1000000000, mhz: 1000 }, { lv: 1, hz: 900000000, mhz: 900 },
       { lv: 2, hz: 800000000, mhz: 800 }, { lv: 3, hz: 700000000, mhz: 700 },
       { lv: 4, hz: 600000000, mhz: 600 }, { lv: 5, hz: 500000000, mhz: 500 }
     ]
   },
-  thermal: { temp: 72, limit: 78, ceiling: null },
   freq: { enable: 0, profile: 'default', cpuset: 1, target_loads: 0, daemon: 0, p7_max: 2630400 },
   perf: { ok: 17, total: 19, nodes: 17, sched: 'none', readahead: 512, cc: 'bbr', disk: '/sys/block/sda' },
   zram: { ratio: 3, algo: 'lz4kd' },
@@ -547,10 +488,9 @@ var DEMO_APPS = ['com.miHoYo.Yuanshen', 'com.tencent.tmgp.sgame', 'com.miHoYo.hk
   'com.tencent.ig', 'com.activision.callofduty.shooter'];
 
 var DEMO_MAP = {
-  GPU_GAME_PKGS: 'gpu_pkgs', GPU_GAME_FLOOR_MHZ: 'gpu_floor_mhz',
-  THERMAL_LIMIT_C: 'thermal_limit', SUSFS_RELEASE: 'susfs_release', SUSFS_VERSION: 'susfs_version'
+  SUSFS_RELEASE: 'susfs_release', SUSFS_VERSION: 'susfs_version'
 };
-var DEMO_NUM = { THERMAL_LIMIT_C: 1, GPU_GAME_FLOOR_MHZ: 1 };
+var DEMO_NUM = {};
 
 /* 预览模式下让交互也真的改数据，否则切完开关立刻回弹，看着像坏了 */
 function demoExec(cmd) {
@@ -562,11 +502,8 @@ function demoExec(cmd) {
   } else if (cmd.indexOf('pm list packages') >= 0) {
     out = DEMO_APPS.join('\n');
   } else if (cmd.indexOf(' log ') >= 0) {
-    out = '11-21 05:20:01 [gpu] daemon start poll=3s floor=700MHz delay=8s\n' +
-          '11-21 05:20:30 [gpu] enter game com.miHoYo.Yuanshen\n' +
-          '11-21 05:20:30 [gpu] set floor 700MHz level=3 hz=700000000\n' +
-          '11-21 05:21:12 [gpu] hold: min_pwrlevel 5 -> 3\n\n（预览模式，以上为示例日志）';
-  } else if ((m = cmd.match(/feature (susfs|gpu|thermal|info|perf|targetloads) (\d)/))) {
+    out = '（预览模式）';
+  } else if ((m = cmd.match(/feature (susfs|info|perf|targetloads) (\d)/))) {
     DEMO_DATA.cfg[m[1]] = Number(m[2]);
     if (m[1] === 'perf') DEMO_DATA.perf.nodes = Number(m[2]) ? 17 : 0;
     if (m[1] === 'targetloads') DEMO_DATA.freq.target_loads = Number(m[2]);
@@ -831,13 +768,6 @@ function mhz(hz) {
   if (!hz) return '--';
   return Math.round(Number(hz) / 1e6) + ' MHz';
 }
-function levelOf(d, lv) {
-  /* 返回 Hz：两处调用方都做 Math.round(hz / 1e6) + ' MHz'。
-     以前返回 mhz（已是 MHz），再除 1e6 就成了 0 MHz。 */
-  var ls = d.gpu.levels || [];
-  for (var i = 0; i < ls.length; i++) if (ls[i].lv === lv) return ls[i].hz;
-  return null;
-}
 function parseKv(s) {
   if (!s) return null;
   var o = {}, any = false;
@@ -890,7 +820,7 @@ function render(d) {
   if (T.data && d && !d.device) {
     var merged = JSON.parse(JSON.stringify(T.data));
     for (var k in d) {
-      if (k === 'cfg' || k === 'gpu' || k === 'thermal' || k === 'perf') {
+      if (k === 'cfg' || k === 'perf') {
         for (var k2 in d[k]) merged[k][k2] = d[k][k2];
       } else if (k === 'module') {
         for (var k3 in d[k]) merged.module[k3] = d.module[k3];
@@ -916,10 +846,8 @@ function render(d) {
   $('#real-kernel').textContent = d.device.kernel || '—';
 
   /* 开关：环境不支持时只禁用「打开」，不禁用「关闭」——否则用户想关也关不掉 */
-  setSwitch('#sw-susfs', d.cfg.susfs === 1, d.cfg.susfs !== 1 && d.gpu.susfs_bin !== 1);
-  setSwitch('#sw-gpu', d.cfg.gpu === 1, d.gpu.present !== 1);
-  setSwitch('#sw-thermal', d.cfg.thermal === 1, false);
-  setSwitch('#sw-perf', d.cfg.perf === 1, false);
+  setSwitch('#sw-susfs', d.cfg.susfs === 1, d.cfg.susfs !== 1 && (!d.device || d.device.susfs_bin !== 1));
+      setSwitch('#sw-perf', d.cfg.perf === 1, false);
   setSwitch('#sw-targetloads', (d.freq && d.freq.target_loads === 1) || d.cfg.target_loads === 1, false);
   /* 智能调度增强（默认全关） */
   setSwitch('#sw-smart', d.cfg.smart === 1, false);
@@ -934,7 +862,7 @@ function render(d) {
 
   /* SUSFS 状态一行，避免「开关是开的但其实没下发」这种误判 */
   var ss = $('#susfs-state');
-  if (d.gpu.susfs_bin !== 1) {
+  if (!d.device || d.device.susfs_bin !== 1) {
     ss.textContent = '当前管理器找不到 ksu_susfs，伪装无法下发。需要 KernelSU/APatch + 编译了 CONFIG_KSU_SUSFS 的内核。';
     ss.style.color = 'var(--warn)';
   } else if (d.cfg.susfs === 1) {
@@ -949,80 +877,11 @@ function render(d) {
   var bpEl = $('#bore-profile');
   var bp = d.cfg.bore_profile || 'default';
   if (bpEl && document.activeElement !== bpEl) bpEl.value = bp;
-  if (!d.gpu.bore_ok) {
+  if (!d.device || !d.device.bore_ok) {
     $('#bore-hint').textContent = '当前内核没有 sched_burst_* 节点（未编 CONFIG_SCHED_BORE），切档不会生效。';
   } else {
     $('#bore-hint').textContent = PROFILE_TEXT[bp] || PROFILE_TEXT.default;
   }
-
-  /* GPU 地板选项：全部来自本机频率表 */
-  renderFloor(d);
-  renderGpuTable(d);
-
-  /* 包名 */
-  renderPkgs(d);
-
-  /* GPU 指标 */
-  if (d.gpu.present === 1) {
-    /* 地板优先显示守护实际写入的档位；没在游戏里就显示「下次进游戏会用什么」 */
-    var eff;
-    if (d.gpu.floor_lv !== null && d.gpu.floor_lv !== undefined) {
-      var fHz = levelOf(d, d.gpu.floor_lv);
-      eff = fHz ? Math.round(fHz / 1e6) + ' MHz' : ('档 ' + d.gpu.floor_lv);
-    } else if (d.cfg.gpu_floor_mhz === 'adaptive') {
-      eff = '自适应（按占用率）';
-    } else if (d.cfg.gpu_floor_mhz === 0 || d.cfg.gpu_floor_mhz === '0') {
-      eff = d.gpu.auto_floor_mhz ? ('自动 ' + d.gpu.auto_floor_mhz + ' MHz') : '自动';
-    } else if (d.cfg.gpu_floor_mhz) {
-      eff = d.cfg.gpu_floor_mhz + ' MHz';
-    } else {
-      eff = '--';
-    }
-    var busy = d.gpu.busy ? d.gpu.busy + '%' : '--';
-    /* 地板是守护记录的目标档，低负载时实际频率可能低于它（GPU 空闲降到最低档），
-       两者不是同一时刻的读数，标注清楚避免误以为矛盾。 */
-    var floorLabel = '地板(目标)';
-    var curHz = Number(d.gpu.cur_freq) || 0;
-    var fHzNum = levelOf(d, d.gpu.floor_lv);
-    if (fHzNum && curHz > 0 && curHz < fHzNum && d.gpu.floor_lv !== null && d.gpu.floor_lv !== undefined) {
-      floorLabel = '地板(空闲未达)';
-    }
-    fill('#gpu-metrics', [
-      metric('当前频率', mhz(d.gpu.cur_freq)),
-      metric(floorLabel, eff, 'var(--dim)'),
-      metric('占用率', busy, Number(d.gpu.busy) > 90 ? 'var(--warn)' : null)
-    ]);
-  } else {
-    fill('#gpu-metrics', [metric('kgsl', '不可用', 'var(--bad)')]);
-  }
-
-  /* 温控 */
-  var temp = d.thermal.temp;
-  var lim = d.thermal.limit || 78;
-  // 温度合理性校验：只在 5~150°C 区间才采信，防某个 thermal_zone 偶发
-  // 返回原始垃圾读数（曾出现 7704578°C）污染显示与进度条。
-  var tOK = (temp !== null && temp !== undefined && typeof temp === 'number' && temp > 5 && temp < 150);
-  $('#tempv').textContent = tOK ? temp + ' °C' : '--';
-  var pct = tOK ? Math.max(0, Math.min(100, (temp - 30) / (95 - 30) * 100)) : 0;
-  var bar = $('#tempbar');
-  bar.style.width = pct + '%';
-  var tcolor = tOK ? ((temp >= lim) ? 'var(--bad)' : (temp >= lim - 8 ? 'var(--warn)' : 'var(--ok)')) : 'var(--dim)';
-  bar.style.background = tcolor;
-  $('#tempv').style.color = tcolor;
-
-  var limEl = $('#limit');
-  if (document.activeElement !== limEl) {
-    limEl.value = lim;
-    $('#limitv').textContent = lim;
-  }
-  var th = [];
-  th.push(d.gpu.thermal_daemon === 1 ? '守护运行中' : '守护已停止');
-  if (d.gpu.ceiling !== null && d.gpu.ceiling !== undefined) {
-    var cm = levelOf(d, d.gpu.ceiling);
-    th.push('温控已介入，地板被压到 ' + (cm ? Math.round(cm / 1e6) + ' MHz' : '档 ' + d.gpu.ceiling));
-  }
-  if (d.cfg.gpu !== 1) th.push('GPU 场景未开启时本功能不干预频率');
-  $('#thermal-hint').textContent = th.join('；') + '。';
 
   /* SUSFS 输入框 */
   var relEl = $('#susfs-rel'), verEl = $('#susfs-ver');
@@ -1048,8 +907,7 @@ function render(d) {
   var cmpRatio = mcOn ? (mc.ratio || 0) : (d.zram && d.zram.ratio ? d.zram.ratio : 0);
   fill('#sys-metrics', [
     metric(mcOn ? 'memcomp 压缩比' : 'zram 压缩比', cmpRatio ? cmpRatio + 'x' : '--'),
-    metric('GPU 守护', d.gpu.gpu_daemon === 1 ? '运行' : '停止', d.gpu.gpu_daemon === 1 ? 'var(--ok)' : 'var(--dim)'),
-    metric('温控守护', d.gpu.thermal_daemon === 1 ? '运行' : '停止', d.gpu.thermal_daemon === 1 ? 'var(--ok)' : 'var(--dim)')
+    metric('poll 调度', (d.freq && d.freq.daemon === 1) ? '运行' : '停止', (d.freq && d.freq.daemon === 1) ? 'var(--ok)' : 'var(--dim)')
   ]);
 
   /* 系统调优 */
@@ -1199,83 +1057,6 @@ function setSwitch(sel, on, disabled) {
   if (el.dataset.pending === '1') return;
   if (el.checked !== !!on) el.checked = !!on;
   el.disabled = !!disabled;
-}
-
-function renderFloor(d) {
-  var sel = $('#floor');
-  var ls = d.gpu.levels || [];
-  /* 选项完全由本机频率表生成，另加一项「自动」；不写死任何频率数字 */
-  var sig = ls.map(function (l) { return l.mhz; }).join(',') + '|auto:' + (d.gpu.auto_floor_mhz || 0) + '|adaptive';
-  if (sel.dataset.sig !== sig) {
-    sel.innerHTML = '';
-    var autoOp = document.createElement('option');
-    autoOp.value = '0';
-    autoOp.textContent = '自动 · 本机最高档的 70%' +
-      (d.gpu.auto_floor_mhz ? '（≈ ' + d.gpu.auto_floor_mhz + ' MHz）' : '');
-    sel.appendChild(autoOp);
-    var adaptOp = document.createElement('option');
-    adaptOp.value = 'adaptive';
-    adaptOp.textContent = '自适应 · 按 GPU 占用率动态调档（省电/防掉帧）';
-    sel.appendChild(adaptOp);
-
-    ls.forEach(function (l) {
-      var op = document.createElement('option');
-      op.value = String(l.mhz);
-      var tail = l.lv === 0 ? '（最高）' : (l.lv === ls.length - 1 ? '（最低）' : '');
-      op.textContent = l.mhz + ' MHz' + tail;
-      sel.appendChild(op);
-    });
-    if (!ls.length) {
-      var o = document.createElement('option');
-      o.textContent = '读不到本机频率表';
-      o.value = '';
-      sel.appendChild(o);
-    }
-    sel.dataset.sig = sig;
-  }
-  if (document.activeElement === sel) return;
-
-  var want = String(d.cfg.gpu_floor_mhz === 0 || d.cfg.gpu_floor_mhz === '0' || d.cfg.gpu_floor_mhz === null ? '0' : d.cfg.gpu_floor_mhz);
-  if (want === 'adaptive') { sel.value = 'adaptive'; return; }
-  if (want === '0') { sel.value = '0'; return; }
-  if (ls.some(function (l) { return String(l.mhz) === want; })) {
-    sel.value = want;
-  } else if (ls.length) {
-    /* 指定的频率不在本机表里时，落到最接近的一档 */
-    var target = Number(want) || 0, best = ls[0], bd = -1;
-    ls.forEach(function (l) {
-      var dist = Math.abs(l.mhz - target);
-      if (bd < 0 || dist < bd) { bd = dist; best = l; }
-    });
-    sel.value = String(best.mhz);
-  }
-}
-
-function renderGpuTable(d) {
-  var el = $('#gpu-table');
-  if (!el) return;
-  if (d.gpu.present !== 1) {
-    el.textContent = '读不到 kgsl 节点，地板设置不会生效。';
-    el.style.color = 'var(--warn)';
-    return;
-  }
-  if (!d.gpu.avail_node) {
-    el.textContent = '找不到 available_frequencies，无法读取本机频率档位，地板设置会被拒绝。';
-    el.style.color = 'var(--warn)';
-    return;
-  }
-  el.textContent = '频率表读自 ' + d.gpu.avail_node +
-    '（' + (d.gpu.levels || []).length + ' 档，最高 ' + (d.gpu.max_mhz || '?') + ' MHz，档位 0 = 最高频）';
-  el.style.color = 'var(--dim)';
-}
-
-function renderPkgs(d) {
-  var hint = $('#pkgs-hint');
-  if (!hint) return;
-  /* 游戏名单统一来自 threads.conf 游戏段；这里只提示数量与位置，不再提供编辑。 */
-  var n = 0;
-  var ft = (window.__freqtable || '');
-  hint.textContent = '统一来自 threads.conf 游戏段（GPU/CPU调频/线程绑核共用一份）。编辑：/data/adb/houji-tweaks/threads.conf，守护自动热加载。';
 }
 
 /* ---------------- 数据刷新 ---------------- */
@@ -1481,9 +1262,6 @@ function bindSwitch() {
           inp.disabled = false;
           if (r.errno === 0) {
             toast(msg || '已生效');
-          } else if (f === 'gpu' && r.errno === 3) {
-            /* 名单为空：引导去编辑 threads.conf 游戏段 */
-            toast('请在 threads.conf 游戏段添加游戏包名');
           } else {
             toast(msg || ('操作失败 rc=' + r.errno));
           }
@@ -1493,40 +1271,6 @@ function bindSwitch() {
   });
 }
 
-
-function bindFloor() {
-  $('#floor').addEventListener('change', function (e) {
-    var v = e.target.value;
-    if (v === '') return;
-    T.busy = true;
-    /* 自动项走 gpu floor auto，让后端按本机表算完再回显；指定值直接写配置 */
-    var p = (v === '0') ? tk('gpu floor auto') : ((v === 'adaptive') ? tk('gpu floor adaptive') : tk('set GPU_GAME_FLOOR_MHZ ' + q(v)));
-    p.then(function () {
-      /* 守护进程在启动时读一次地板值，改完必须重启才生效 */
-      if (T.data && T.data.cfg.gpu === 1) return tk('feature gpu 1');
-    }).then(function () {
-      T.busy = false;
-      toast(v === 'adaptive' ? '地板 -> 自适应（按占用率动态调）' : (v === '0' ? '地板 -> 自动（跟随本机频率表）' : ('地板 -> ' + v + ' MHz')));
-      return refresh(true);
-    });
-  });
-}
-
-function bindLimit() {
-  var el = $('#limit');
-  el.addEventListener('input', function () { $('#limitv').textContent = el.value; });
-  el.addEventListener('change', function () {
-    var v = el.value;
-    T.busy = true;
-    tk('set THERMAL_LIMIT_C ' + q(v)).then(function () {
-      if (T.data && T.data.cfg.thermal === 1) return tk('feature thermal 1');
-    }).then(function () {
-      T.busy = false;
-      toast('温控阈值 -> ' + v + ' °C');
-      return refresh(true);
-    });
-  });
-}
 
 function bindSheets() {
   document.querySelectorAll('.sheet [data-close]').forEach(function (b) {
@@ -1596,7 +1340,7 @@ function bindMisc() {
   };
 
   $('#btn-restore').onclick = function () {
-    ask('全部恢复默认？', '会停止 GPU 与温控守护、把 GPU 节点还原成开机快照、BORE 回到 stock。配置文件里的开关不变。').then(function (ok) {
+    ask('全部恢复默认？', '会停止 poll/fg 守护、把 BORE 回到 stock、调优参数还原默认。配置文件里的开关不变。').then(function (ok) {
       if (!ok) return;
       T.busy = true;
       tk('restore').then(function (r) {
@@ -1646,8 +1390,6 @@ function boot() {
     if (db) db.hidden = false;
   }
   bindSwitch();
-  bindFloor();
-  bindLimit();
   bindSheets();
   bindMisc();
 

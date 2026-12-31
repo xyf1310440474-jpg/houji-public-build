@@ -238,34 +238,39 @@ _aether_idle_sleep() {
     if screen_is_on; then sleep "$_scan"; else sleep 30; fi
 }
 
-aether_daemon() {
+aether_daemon_init() {
     _aether_topo
     _load_rules
-    _scan=$(cfg SMART_SCAN_SEC 3); is_num "$_scan" || _scan=3; [ "$_scan" -lt 2 ] && _scan=2
-    _rescan=$(cfg SMART_RESCAN_ROUNDS 8); is_num "$_rescan" || _rescan=8
-    log smart "daemon start (low-overhead) scan=${_scan}s rescan=${_rescan}r"
-    _last_pkg=""; _round=0
-    while :; do
-        [ "$(cfg ENABLE_SMART 0)" = 1 ] || { sleep 5; continue; }
-        [ "$(cfg SMART_BIND_THREADS 0)" = 1 ] || { sleep 5; continue; }
+    _SM_SCAN=$(cfg SMART_SCAN_SEC 3); is_num "$_SM_SCAN" || _SM_SCAN=3; [ "$_SM_SCAN" -lt 2 ] && _SM_SCAN=2
+    _SM_RESCAN=$(cfg SMART_RESCAN_ROUNDS 8); is_num "$_SM_RESCAN" || _SM_RESCAN=8
+    log smart "daemon start (low-overhead) scan=${_SM_SCAN}s rescan=${_SM_RESCAN}r"
+    _SM_PKG=""; _SM_ROUND=0
+    return 0
+}
+
+aether_tick() {
+    if [ "$(cfg ENABLE_SMART 0)" = 1 ] && [ "$(cfg SMART_BIND_THREADS 0)" = 1 ]; then
         _load_rules   # conf 变化才重载
         _pkg=$(freq_foreground_pkg)
-        [ -n "$_pkg" ] || { _aether_idle_sleep; continue; }
-        if [ "$_pkg" != "$_last_pkg" ]; then
-            # app 切换：全量绑核一次
-            aether_bind_leave
-            _aether_bind "$_pkg"
-            _last_pkg=$_pkg; _round=0
-        else
-            # 同 app：每 N 轮才轻量重扫一次（抓新线程/改名）
-            _round=$((_round + 1))
-            if [ "$_round" -ge "$_rescan" ]; then
-                _round=0
+        if [ -n "$_pkg" ]; then
+            if [ "$_pkg" != "$_SM_PKG" ]; then
+                # app 切换：全量绑核一次
+                aether_bind_leave
                 _aether_bind "$_pkg"
+                _SM_PKG=$_pkg; _SM_ROUND=0
+            else
+                # 同 app：每 N 轮才轻量重扫一次（抓新线程/改名）
+                _SM_ROUND=$((_SM_ROUND + 1))
+                if [ "$_SM_ROUND" -ge "$_SM_RESCAN" ]; then
+                    _SM_ROUND=0
+                    _aether_bind "$_pkg"
+                fi
             fi
         fi
-        _aether_idle_sleep
-    done
+        if screen_is_on; then _SM_NEXT=$(( $(_poll_now) + _SM_SCAN )); else _SM_NEXT=$(( $(_poll_now) + 30 )); fi
+    else
+        _SM_NEXT=$(( $(_poll_now) + 5 ))
+    fi
 }
 
 aether_status() {
