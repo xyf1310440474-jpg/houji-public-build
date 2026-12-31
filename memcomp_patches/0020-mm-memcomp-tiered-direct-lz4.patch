@@ -547,14 +547,14 @@ diff --git a/mm/memcomp/storage.h b/mm/memcomp/storage.h
 diff --git a/mm/memcomp/swapoff.h b/mm/memcomp/swapoff.h
 --- a/mm/memcomp/swapoff.h
 +++ b/mm/memcomp/swapoff.h
-@@ -23,6 +23,7 @@
- 	struct mc16_swap_fields old;
+@@ -89,6 +89,7 @@
  	struct mc16_view view;
- 	unsigned int state;
+ 	unsigned long handle = 0;
+ 	unsigned int bytes = 0;
 +	unsigned int codec = MC16_CODEC_ZSTD;
- 	u32 charged = 0;
+ 	swp_entry_t swap;
+ 	u64 word;
  	u16 length;
- 	int ret = 0;
 @@ -111,6 +112,7 @@
  	}
  	word = *view.word;
