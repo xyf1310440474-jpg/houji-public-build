@@ -345,6 +345,18 @@ pre{
     <label class="sw"><input type="checkbox" id="sw-mc-proactive"><i></i></label>
     <span class="dim small">内存压力时主动回收冷页（Pulse memcomp proactive）</span>
   </div>
+  <div class="row" id="mc-zlevel-row" style="margin-top:8px;flex-wrap:wrap;display:none">
+    <label class="dim small" style="min-width:96px">ZSTD 等级</label>
+    <select id="mc-zstd-level" style="width:72px">
+      <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+    </select>
+    <span class="dim small">1~3，越高压缩率越高、越吃 CPU</span>
+  </div>
+  <div class="row" id="mc-zms-row" style="margin-top:8px;flex-wrap:wrap;display:none">
+    <label class="dim small" style="min-width:96px">ZMS 冷页回写</label>
+    <label class="sw"><input type="checkbox" id="sw-mc-zms"><i></i></label>
+    <span class="dim small">冷页写回 swapfile（限额/统计）</span>
+  </div>
   <div class="row" id="mc-zswap-row" style="margin-top:8px;flex-wrap:wrap;display:none">
     <label class="dim small" style="min-width:96px">回写缓冲</label>
     <select id="mc-zms-swap" style="width:100px">
@@ -1052,6 +1064,15 @@ function render(d) {
   var mcProSw = $('#sw-mc-proactive');
   if (mcProRow) mcProRow.style.display = (mcOn && mc.proactive !== null && mc.proactive !== undefined) ? '' : 'none';
   if (mcProSw && mc.proactive !== null && mc.proactive !== undefined) setSwitch('#sw-mc-proactive', mc.proactive === 1);
+  var mcZRow = $('#mc-zlevel-row');
+  var mcZSel = $('#mc-zstd-level');
+  if (mcZRow) mcZRow.style.display = (mcOn && mc.zstd_level !== null && mc.zstd_level !== undefined) ? '' : 'none';
+  if (mcZSel && mc.zstd_level !== null && mc.zstd_level !== undefined && document.activeElement !== mcZSel) mcZSel.value = String(mc.zstd_level);
+  var mcZmsRow = $('#mc-zms-row');
+  var zmsKv = parseKv(mc.zms);
+  var mcZmsSw = $('#sw-mc-zms');
+  if (mcZmsRow) mcZmsRow.style.display = (zmsKv && zmsKv.enabled !== undefined) ? '' : 'none';
+  if (mcZmsSw && zmsKv && zmsKv.enabled !== undefined) setSwitch('#sw-mc-zms', zmsKv.enabled === 1);
   var mcZSwapRow = $('#mc-zswap-row'), mcZSwapSel = $('#mc-zms-swap');
   var zswapv = mc.zms_swap_mb;
   if (mcZSwapRow) mcZSwapRow.style.display = (mcOn && zswapv !== undefined && zswapv !== null) ? '' : 'none';
@@ -1067,6 +1088,7 @@ function render(d) {
     if (mcOn) {
       if (mc.ratio) mparts.push('压缩比 ' + mc.ratio + 'x');
       if (mc.proactive === 1) mparts.push('主动回收 ' + (mc.pstate || 'on'));
+      if (zmsKv) mparts.push('ZMS ' + (zmsKv.enabled === 1 ? '开' : '关') + ' 已写 ' + (zmsKv.lifetime_written_mb || 0) + 'MB');
     }
     if (mparts.length) { mcHint.style.display = ''; mcHint.textContent = mparts.join(' · '); }
     else { mcHint.style.display = 'none'; }
@@ -1390,6 +1412,26 @@ function bindSwitch() {
     if (T.busy) return;
     T.busy = true;
     tk('memcomp proactive ' + (mcPro.checked ? 1 : 0)).then(function (r) {
+      T.busy = false;
+      toast(lastLine(r.stdout) || lastLine(r.stderr) || '已切换');
+      refresh(true, true);
+    });
+  });
+  var mcZ = $('#mc-zstd-level');
+  if (mcZ) mcZ.addEventListener('change', function () {
+    if (T.busy) return;
+    T.busy = true;
+    tk('memcomp zstd_level ' + mcZ.value).then(function (r) {
+      T.busy = false;
+      toast(lastLine(r.stdout) || lastLine(r.stderr) || '已设置');
+      refresh(true, true);
+    });
+  });
+  var mcZms = $('#sw-mc-zms');
+  if (mcZms) mcZms.addEventListener('change', function () {
+    if (T.busy) return;
+    T.busy = true;
+    tk('memcomp zms ' + (mcZms.checked ? 1 : 0)).then(function (r) {
       T.busy = false;
       toast(lastLine(r.stdout) || lastLine(r.stderr) || '已切换');
       refresh(true, true);
