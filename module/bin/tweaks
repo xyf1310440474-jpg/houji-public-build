@@ -624,14 +624,14 @@ case "${1:-}" in
                 case "${3:-}" in
                     default)
                         conf_set FREQ_PROFILE default
-                        daemon_stop freq
                         freq_restore
+                        poll_restart
                         echo "档位 -> 系统默认（不干预，已还原原厂频率/cpuset）"
                         ;;
                     powersave|balance|performance|fast)
                         conf_set FREQ_PROFILE "$3"
                         freq_backup
-                        daemon_start freq sh "$MODDIR/bin/tweaks" __daemon freq || echo "  ! freq 守护启动失败"
+                        poll_restart
                         if freq_is_game; then freq_apply_freq game; freq_apply_tl game; fi
                         echo "档位 -> $3（进游戏生效）"
                         ;;
@@ -647,7 +647,7 @@ case "${1:-}" in
                         restore) freq_apply_tl restore; echo "target_loads 已还原";;
                         *)       for _p in 0 2 5 7; do echo -n "policy$_p.tl="; cat /sys/devices/system/cpu/cpufreq/policy$_p/walt/target_loads 2>/dev/null; done;;
                       esac ;;
-            daemon)   freq_daemon ;;
+            daemon)   poll_restart; echo "poll 调度守护已重启" ;;
             *)        freq_status ;;
         esac
         ;;
@@ -657,12 +657,12 @@ case "${1:-}" in
             status)   aether_status ;;
             on)
                 conf_set ENABLE_SMART 1
-                daemon_start smart sh "$MODDIR/bin/tweaks" __daemon smart || echo "  ! smart 守护启动失败"
+                poll_restart
                 echo "线程优化已开" ;;
             off)
                 conf_set ENABLE_SMART 0
-                daemon_stop smart
                 aether_restore
+                poll_restart
                 echo "智能调度增强已关" ;;
             bind)
                 case "${3:-}" in
@@ -671,7 +671,7 @@ case "${1:-}" in
                 esac ;;
             apply)    _aether_topo; _aether_bind "$(freq_foreground_pkg)" && echo "已应用（当前前台）" ;;
             restore)  aether_restore && echo "已还原" ;;
-            daemon)   aether_daemon ;;
+            daemon)   poll_restart; echo "poll 调度守护已重启" ;;
             *)        aether_status ;;
         esac
         ;;

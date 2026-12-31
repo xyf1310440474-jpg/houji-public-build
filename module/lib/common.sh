@@ -101,11 +101,13 @@ conf_set() {  # conf_set <KEY> <VALUE>
 # 迁移清理旧版 memcomp 键（Pulse 底座不再使用）
 conf_migrate() {
     [ -f "$CONF" ] || return 0
-    grep -qE '^(MEMCOMP_SDDC|MEMCOMP_COMPRESSOR)=' "$CONF" || return 0
+    # 已删除功能残留的旧键：GPU 场景 + 温控护栏（v1.21 整块删除）已不再有读取方，
+    # 升级后清掉避免占位；MEMCOMP_SDDC/COMPRESSOR 是更早的废弃键。
+    grep -qE '^(MEMCOMP_SDDC|MEMCOMP_COMPRESSOR|ENABLE_GPU|ENABLE_THERMAL|GPU_|THERMAL_)=' "$CONF" || return 0
     _mtmp="$CONF.migrate.$$"
-    grep -vE '^(MEMCOMP_SDDC|MEMCOMP_COMPRESSOR)=' "$CONF" > "$_mtmp" 2>/dev/null || return 0
+    grep -vE '^(MEMCOMP_SDDC|MEMCOMP_COMPRESSOR|ENABLE_GPU|ENABLE_THERMAL|GPU_|THERMAL_)=' "$CONF" > "$_mtmp" 2>/dev/null || return 0
     mv -f "$_mtmp" "$CONF" 2>/dev/null || { rm -f "$_mtmp"; return 1; }
-    logmain "config 迁移：移除旧键 MEMCOMP_SDDC / MEMCOMP_COMPRESSOR"
+    logmain "config 迁移：移除废弃键（MEMCOMP_SDDC/COMPRESSOR、GPU_*/THERMAL_*/ENABLE_GPU/ENABLE_THERMAL）"
     return 0
 }
 
@@ -356,8 +358,7 @@ daemon_stop() {
         [ -n "$_pid" ] && kill "$_pid" 2>/dev/null
         rm -f "$_pf"
     fi
-    # 兜底按 cmdline 清理：模块升级、开机重启后常残留老进程继续抢节点，
-    # 两套守护同时写 kgsl 会互相覆盖，看起来就是「越调越卡」。
+    # 兜底按 cmdline 清理：模块升级、开机重启后常残留老进程继续抢节点。
     [ -n "$_tag" ] && daemon_kill_all "$_tag"
 }
 
