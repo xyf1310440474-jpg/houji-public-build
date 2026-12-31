@@ -1,7 +1,7 @@
 # houji-tweaks 合并轮询调度器
 # 把 freq / smart / info 这 3 个独立 shell 循环守护，合并成单进程 poll_daemon：
 # 每秒醒一次，按各功能的下次运行时间戳调度。
-# fg（logcat 事件阻塞读）和 zramwb（10 分钟长周期）因特性不同，保持独立进程。
+# fg（logcat 事件阻塞读）因特性不同，保持独立进程。
 #
 # 各 tick 函数的约定：
 #   xxx_daemon_init() 读配置 + 初始化状态（全局变量），返回 0 可用 / 非 0 不可用

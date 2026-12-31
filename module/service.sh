@@ -75,14 +75,6 @@ else
     logmain "poll 无启用功能（freq=default & smart=0 & info=0）"
 fi
 
-# ZRAM 自动回写守护（熄屏+低内存+日限额，参考 AOSP 安全策略）
-if [ "$(cfg ENABLE_ZRAM_WB 1)" = 1 ] && [ -e /sys/block/zram0/idle ]; then
-    daemon_start zramwb sh "$MODDIR/bin/tweaks" __daemon zramwb || logmain "zramwb daemon 启动失败"
-else
-    daemon_stop zramwb
-    logmain "zramwb 未启用或内核不支持"
-fi
-
 # 守护看门狗：开机早期拉起的 poll/fg 守护可能被系统 cgroup/oom 清理，
 # 导致「每次开机都要手动开」。低频自愈（30s），掉线自动拉起。
 if [ "$(cfg ENABLE_WATCHDOG 1)" = 1 ]; then

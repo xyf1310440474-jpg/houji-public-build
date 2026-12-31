@@ -103,11 +103,11 @@ conf_migrate() {
     [ -f "$CONF" ] || return 0
     # 已删除功能残留的旧键：GPU 场景 + 温控护栏（v1.21 整块删除）已不再有读取方，
     # 升级后清掉避免占位；MEMCOMP_SDDC/COMPRESSOR 是更早的废弃键。
-    grep -qE '^(MEMCOMP_SDDC|MEMCOMP_COMPRESSOR|ENABLE_GPU|ENABLE_THERMAL|GPU_|THERMAL_)=' "$CONF" || return 0
+    grep -qE '^(MEMCOMP_SDDC|MEMCOMP_COMPRESSOR|ENABLE_GPU|ENABLE_THERMAL|GPU_|THERMAL_|ENABLE_ZRAM_WB)=' "$CONF" || return 0
     _mtmp="$CONF.migrate.$$"
-    grep -vE '^(MEMCOMP_SDDC|MEMCOMP_COMPRESSOR|ENABLE_GPU|ENABLE_THERMAL|GPU_|THERMAL_)=' "$CONF" > "$_mtmp" 2>/dev/null || return 0
+    grep -vE '^(MEMCOMP_SDDC|MEMCOMP_COMPRESSOR|ENABLE_GPU|ENABLE_THERMAL|GPU_|THERMAL_|ENABLE_ZRAM_WB)=' "$CONF" > "$_mtmp" 2>/dev/null || return 0
     mv -f "$_mtmp" "$CONF" 2>/dev/null || { rm -f "$_mtmp"; return 1; }
-    logmain "config 迁移：移除废弃键（MEMCOMP_SDDC/COMPRESSOR、GPU_*/THERMAL_*/ENABLE_GPU/ENABLE_THERMAL）"
+    logmain "config 迁移：移除废弃键（MEMCOMP_SDDC/COMPRESSOR、GPU_*/THERMAL_*、ENABLE_GPU/THERMAL/ZRAM_WB）"
     return 0
 }
 

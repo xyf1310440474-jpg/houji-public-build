@@ -219,7 +219,7 @@ perf_io() {
 
 perf_mem() {
     _pd="$PROC_SYS/vm"
-    # zram 场景下让匿名页更早进内存压缩区，减少读回 UFS 的次数。
+    # 让匿名页更早进内存压缩区（memcomp/zram），减少读回 UFS 的次数。
     # 太大会让 zram 疯狂换页（CPU 打满），130 是实测比较稳的值。
     _perf_set "$_pd/swappiness" 130 "swappiness"
     # zram 是随机读，一次读 2^n 页纯属浪费

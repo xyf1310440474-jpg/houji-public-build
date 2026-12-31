@@ -353,11 +353,6 @@ pre{
     <span class="dim small">回写 swapfile 大小（0=不建；开机自动 swapon）</span>
   </div>
   <p class="hint" id="mc-stats-hint" style="display:none">—</p>
-  <div class="row" id="zramwb-row" style="margin-top:8px;flex-wrap:wrap">
-    <label class="dim small" style="min-width:96px">ZRAM 自动回写</label>
-    <label class="sw"><input type="checkbox" id="sw-zramwb" data-feature="zramwb"><i></i></label>
-    <span class="dim small">熄屏+内存紧张时自动回写冷页，日限额4GiB</span>
-  </div>
   <div class="grid3" id="perf-metrics"></div>
   <p class="hint" id="perf-hint">—</p>
 </section>
@@ -960,10 +955,6 @@ function render(d) {
     if (mparts.length) { mcHint.style.display = ''; mcHint.textContent = mparts.join(' · '); }
     else { mcHint.style.display = 'none'; }
   }
-  var zramwbSw = $('#sw-zramwb');
-  if (zramwbSw) setSwitch('#sw-zramwb', d.cfg && d.cfg.zramwb === 1);
-  var zramwbRow = $('#zramwb-row');
-  if (zramwbRow) zramwbRow.style.display = mcOn ? 'none' : '';
   renderPerf(d);
 }
 
