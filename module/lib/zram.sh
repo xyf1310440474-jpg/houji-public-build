@@ -60,113 +60,50 @@ memcomp_stat() {
     cat "$MC_ROOT/stat" 2>/dev/null
 }
 
-memcomp_switch() {
-    _mc_target=$1
-    [ -n "$_mc_target" ] || { log perf "memcomp: 目标压缩器为空"; return 1; }
-    memcomp_available || { log perf "memcomp: 内核未启用 memcomp，跳过"; return 2; }
-
-    _mc_before=$(memcomp_current 2>/dev/null) || _mc_before=""
-    [ "$_mc_before" = "$_mc_target" ] && { log perf "memcomp: 已是 $_mc_target"; return 0; }
-
-    case "$_mc_target" in
-        lz4|zstd|lz4kd) ;;
-        *) log perf "memcomp: 不支持的压缩器 $_mc_target（仅 lz4|zstd|lz4kd）"; return 2 ;;
-    esac
-
-    log perf "memcomp: 切换 $_mc_before -> $_mc_target"
-    if printf '%s' "$_mc_target" > "$MC_ROOT/compressor" 2>/dev/null; then
-        _mc_after=$(memcomp_current 2>/dev/null)
-        if [ "$_mc_after" = "$_mc_target" ]; then
-            log perf "memcomp: 切换成功 -> $_mc_after"
-            return 0
-        fi
-        log perf "memcomp: 回读不符（$_mc_after），切换未生效"
-    else
-        log perf "memcomp: compressor 写入被拒"
-    fi
-    return 1
-}
-
 memcomp_status() {
-    echo "=== memcomp 状态 ==="
+    echo "=== memcomp 状态（Pulse 内核）==="
     if ! memcomp_available; then
         echo "未启用（内核无 memcomp 或节点不可读）"
         return 1
     fi
     echo -n "当前压缩器: "; memcomp_current 2>/dev/null || echo "?"
-    echo -n "池状态    : "
-    memcomp_stat 2>/dev/null | tr '\n' ' ' || echo "?"
-    echo ""
-    [ -r "$MC_ROOT/tiered" ] && echo "分层压缩  : $(memcomp_tiered_get 2>/dev/null)"
-    [ -r "$MC_ROOT/zstd_level" ] && echo "ZSTD 等级 : $(memcomp_zstd_level_get 2>/dev/null)"
-    if [ -r "$MC_ROOT/codec_stats" ]; then
-        echo "分算法统计:"
-        sed 's/^/  /' "$MC_ROOT/codec_stats" 2>/dev/null
+    echo -n "池状态    : "; memcomp_stat 2>/dev/null | tr '\n' ' '; echo ""
+    if [ -r "$MC_ROOT/proactive_enabled" ]; then
+        echo "主动回收  : enabled=$(cat "$MC_ROOT/proactive_enabled" 2>/dev/null) owner=$(cat "$MC_ROOT/proactive_owner" 2>/dev/null) state=$(cat "$MC_ROOT/proactive_state" 2>/dev/null)"
     fi
-    [ -r "$MC_ROOT/sddc/enabled" ] && echo "SDDC      : enabled=$(cat "$MC_ROOT/sddc/enabled" 2>/dev/null) aliases=$(cat "$MC_ROOT/sddc/aliases" 2>/dev/null) deltas=$(cat "$MC_ROOT/sddc/deltas" 2>/dev/null)"
-    [ -r "$MC_ROOT/zms/enabled" ] && echo "ZMS       : enabled=$(cat "$MC_ROOT/zms/enabled" 2>/dev/null) written_mb=$(cat "$MC_ROOT/zms/lifetime_written_mb" 2>/dev/null)"
+    [ -r "$MC_ROOT/sync_batch" ] && echo "同步批量  : $(cat "$MC_ROOT/sync_batch" 2>/dev/null | tr '\n' ' ')"
 }
 
-# ---------- memcomp 扩展节点（tiered / zstd_level / zms）----------
-memcomp_tiered_get() {
-    [ -r "$MC_ROOT/tiered" ] || return 1
-    IFS= read -r _v < "$MC_ROOT/tiered" || return 1
+# ---------- 主动回收控制器（Pulse CONFIG_MEMCOMP_PROACTIVE_CONTROLLER）----------
+memcomp_proactive_get() {
+    [ -r "$MC_ROOT/proactive_enabled" ] || return 1
+    IFS= read -r _v < "$MC_ROOT/proactive_enabled" || return 1
     printf '%s' "$_v"
 }
-memcomp_tiered_set() {
-    case "${1:-}" in 0|1) ;; *) return 2 ;; esac
-    memcomp_available || return 2
-    [ -w "$MC_ROOT/tiered" ] || return 2
-    printf '%s' "$1" > "$MC_ROOT/tiered" 2>/dev/null || return 1
-    _v=$(memcomp_tiered_get 2>/dev/null) || _v=""
-    [ "$_v" = "$1" ] || return 1
-    log perf "memcomp: tiered -> $1"
-    return 0
-}
-memcomp_zstd_level_get() {
-    [ -r "$MC_ROOT/zstd_level" ] || return 1
-    IFS= read -r _v < "$MC_ROOT/zstd_level" || return 1
+memcomp_proactive_state() {
+    [ -r "$MC_ROOT/proactive_state" ] || return 1
+    IFS= read -r _v < "$MC_ROOT/proactive_state" || return 1
     printf '%s' "$_v"
 }
-memcomp_zstd_level_set() {
-    case "${1:-}" in 1|2|3) ;; *) return 2 ;; esac
-    memcomp_available || return 2
-    [ -w "$MC_ROOT/zstd_level" ] || return 2
-    printf '%s' "$1" > "$MC_ROOT/zstd_level" 2>/dev/null || return 1
-    _v=$(memcomp_zstd_level_get 2>/dev/null) || _v=""
-    [ "$_v" = "$1" ] || return 1
-    log perf "memcomp: zstd_level -> $1"
-    return 0
-}
-memcomp_zms_set() {
+memcomp_proactive_set() {
     case "${1:-}" in 0|1) ;; *) return 2 ;; esac
-    [ -w "$MC_ROOT/zms/enabled" ] || return 2
-    printf '%s' "$1" > "$MC_ROOT/zms/enabled" 2>/dev/null || return 1
-    _v=""; IFS= read -r _v < "$MC_ROOT/zms/enabled" 2>/dev/null
+    [ -w "$MC_ROOT/proactive_enabled" ] || return 2
+    # 开启需先拿到 owner=kernel，否则内核返回 -EPERM
+    if [ "$1" = 1 ] && [ -w "$MC_ROOT/proactive_owner" ]; then
+        printf 'kernel' > "$MC_ROOT/proactive_owner" 2>/dev/null || true
+    fi
+    printf '%s' "$1" > "$MC_ROOT/proactive_enabled" 2>/dev/null || return 1
+    _v=$(memcomp_proactive_get 2>/dev/null) || _v=""
     [ "$_v" = "$1" ] || return 1
-    log perf "memcomp: zms enabled -> $1"
+    log perf "memcomp: proactive -> $1"
     return 0
 }
 
-memcomp_sddc_set() {
-    case "${1:-}" in 0|1) ;; *) return 2 ;; esac
-    [ -w "$MC_ROOT/sddc/enabled" ] || return 2
-    printf '%s' "$1" > "$MC_ROOT/sddc/enabled" 2>/dev/null || return 1
-    _v=""; IFS= read -r _v < "$MC_ROOT/sddc/enabled" 2>/dev/null
-    [ "$_v" = "$1" ] || return 1
-    log perf "memcomp: sddc enabled -> $1"
-    return 0
-}
-
-# 开机/应用配置时按 config.conf 套用 memcomp 的新开关（缺省 1/2/1/1）
+# 开机/应用配置时按 config.conf 套用 memcomp 开关
 memcomp_apply_conf() {
     memcomp_available 2>/dev/null || return 0
-    memcomp_tiered_set "$(cfg MEMCOMP_TIERED 1)" 2>/dev/null || true
-    memcomp_zstd_level_set "$(cfg MEMCOMP_ZSTD_LEVEL 2)" 2>/dev/null || true
-    # SDDC 已停用（稳定性未过关，等上游公开修复后再开）
-    memcomp_sddc_set 0 2>/dev/null || true
-    _mz=$(cfg MEMCOMP_ZMS 1)
-    [ "$_mz" = default ] || memcomp_zms_set "$_mz" 2>/dev/null || true
+    _mp=$(cfg MEMCOMP_PROACTIVE 1)
+    [ "$_mp" = default ] || memcomp_proactive_set "$_mp" 2>/dev/null || true
     return 0
 }
 

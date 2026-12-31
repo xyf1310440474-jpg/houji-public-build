@@ -1,0 +1,343 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eta <eta@local>
+Date: Wed, 31 Dec 2026 00:00:00 +0000
+Subject: [PATCH 02/19] zsmalloc: sync Pulse Kernel zsmalloc changes (zs_obj_write, zs_compact_slice, lockless free)
+
+---
+diff --git a/include/linux/zsmalloc.h b/include/linux/zsmalloc.h
+index 2a430e713ce513242ce12da2def0bed5038e34bf..960f40e0889d9e4d6ec03c101d0144bea31ace2b 100644
+--- a/include/linux/zsmalloc.h
++++ b/include/linux/zsmalloc.h
+@@ -56,4 +56,7 @@ unsigned long zs_get_total_pages(struct zs_pool *pool);
+ unsigned long zs_compact(struct zs_pool *pool);
+ 
+ void zs_pool_stats(struct zs_pool *pool, struct zs_pool_stats *stats);
++
++void zs_obj_write(struct zs_pool *pool, unsigned long handle,
++		  const void *handle_mem, size_t mem_len);
+ #endif
+diff --git a/mm/zsmalloc.c b/mm/zsmalloc.c
+--- a/mm/zsmalloc.c
++++ b/mm/zsmalloc.c
+@@ -56,6 +56,7 @@
+ #include <linux/types.h>
+ #include <linux/debugfs.h>
+ #include <linux/zsmalloc.h>
++#include "zs_slice.h"
+ #include <linux/zpool.h>
+ #include <linux/migrate.h>
+ #include <linux/wait.h>
+@@ -904,19 +905,23 @@
+ 	return 0;
+ }
+ 
+-static void __free_zspage(struct zs_pool *pool, struct size_class *class,
+-				struct zspage *zspage)
++/*
++ * __free_zspage_lockless - return a dead zspage's pages to the buddy
++ * @pool: owning pool
++ * @zspage: zspage already removed from its class fullness list and with
++ *          all of its pages locked and no longer visible to any lookup
++ *
++ * The caller must have removed @zspage from all lookup structures and
++ * must hold the page lock of every page in the zspage, so no new user
++ * can find it through a handle or through the fullness lists.  No pool
++ * lock is held here: put_page() may take zone->lock under memory
++ * pressure, and we do not want to stall the zsmalloc pool on that.
++ */
++static void __free_zspage_lockless(struct zs_pool *pool, struct zspage *zspage)
+ {
+ 	struct page *page, *next;
+-	enum fullness_group fg;
+-	unsigned int class_idx;
+-
+-	get_zspage_mapping(zspage, &class_idx, &fg);
+-
+-	assert_spin_locked(&pool->lock);
+ 
+ 	VM_BUG_ON(get_zspage_inuse(zspage));
+-	VM_BUG_ON(fg != ZS_EMPTY);
+ 
+ 	next = page = get_first_page(zspage);
+ 	do {
+@@ -930,30 +935,6 @@
+ 	} while (page != NULL);
+ 
+ 	cache_free_zspage(pool, zspage);
+-
+-	class_stat_dec(class, OBJ_ALLOCATED, class->objs_per_zspage);
+-	atomic_long_sub(class->pages_per_zspage,
+-					&pool->pages_allocated);
+-}
+-
+-static void free_zspage(struct zs_pool *pool, struct size_class *class,
+-				struct zspage *zspage)
+-{
+-	VM_BUG_ON(get_zspage_inuse(zspage));
+-	VM_BUG_ON(list_empty(&zspage->list));
+-
+-	/*
+-	 * Since zs_free couldn't be sleepable, this function cannot call
+-	 * lock_page. The page locks trylock_zspage got will be released
+-	 * by __free_zspage.
+-	 */
+-	if (!trylock_zspage(zspage)) {
+-		kick_deferred_free(pool);
+-		return;
+-	}
+-
+-	remove_zspage(class, zspage, ZS_EMPTY);
+-	__free_zspage(pool, class, zspage);
+ }
+ 
+ /* Initialize a newly allocated zspage */
+@@ -1323,6 +1304,68 @@
+ EXPORT_SYMBOL_GPL(zs_unmap_object);
+ 
+ /**
++ * zs_obj_write - write data directly into an allocated object
++ * @pool: pool the object belongs to
++ * @handle: handle returned by zs_malloc()
++ * @handle_mem: source buffer
++ * @mem_len: number of bytes to write
++ *
++ * This avoids the per-CPU mapping buffer used by zs_map_object() for
++ * objects that span two pages. The caller must have exclusive access
++ * to the object for the duration of the call.
++ */
++void zs_obj_write(struct zs_pool *pool, unsigned long handle,
++		  const void *handle_mem, size_t mem_len)
++{
++	struct zspage *zspage;
++	struct page *page;
++	unsigned long obj, off;
++	unsigned int obj_idx;
++	struct size_class *class;
++	void *dst;
++	size_t first;
++
++	spin_lock(&pool->lock);
++	obj = handle_to_obj(handle);
++	obj_to_location(obj, &page, &obj_idx);
++	zspage = get_zspage(page);
++
++	migrate_read_lock(zspage);
++	spin_unlock(&pool->lock);
++
++	class = zspage_class(pool, zspage);
++	off = (class->size * obj_idx) & ~PAGE_MASK;
++
++	if (ZsHugePage(zspage) || off + class->size <= PAGE_SIZE) {
++		if (!ZsHugePage(zspage))
++			off += ZS_HANDLE_SIZE;
++		dst = kmap_local_page(page);
++		memcpy(dst + off, handle_mem, mem_len);
++		kunmap_local(dst);
++		goto out;
++	}
++
++	off += ZS_HANDLE_SIZE;
++	first = min_t(size_t, mem_len, PAGE_SIZE - off);
++
++	dst = kmap_local_page(page);
++	memcpy(dst + off, handle_mem, first);
++	kunmap_local(dst);
++
++	if (first == mem_len)
++		goto out;
++
++	page = get_next_page(page);
++	BUG_ON(!page);
++	dst = kmap_local_page(page);
++	memcpy(dst, handle_mem + first, mem_len - first);
++	kunmap_local(dst);
++
++out:
++	migrate_read_unlock(zspage);
++}
++
++/**
+  * zs_huge_class_size() - Returns the size (in bytes) of the first huge
+  *                        zsmalloc &size_class.
+  * @pool: zsmalloc pool to use
+@@ -1486,6 +1529,7 @@
+ 	unsigned long obj;
+ 	struct size_class *class;
+ 	enum fullness_group fullness;
++	struct zspage *zspage_to_free = NULL;
+ 
+ 	if (IS_ERR_OR_NULL((void *)handle))
+ 		return;
+@@ -1503,12 +1547,36 @@
+ 	obj_free(class->size, obj);
+ 	class_stat_dec(class, OBJ_USED, 1);
+ 	fullness = fix_fullness_group(class, zspage);
+-	if (fullness != ZS_EMPTY)
+-		goto out;
+-
+-	free_zspage(pool, class, zspage);
+-out:
++	if (fullness == ZS_EMPTY) {
++		/*
++		 * The zspage is no longer reachable through handles (inuse == 0)
++		 * and is now in ZS_EMPTY, so no lookup can find it.  Lock all
++		 * of its pages and unlink it from the class list under the pool
++		 * lock, but leave the actual put_page()/cache freeing to after
++		 * the lock is dropped so zone->lock contention cannot stall the
++		 * whole pool.
++		 *
++		 * trylock_zspage() acquires the page locks while still holding
++		 * pool->lock, which serializes with page migration / compaction
++		 * (they take pool->lock first).  If it fails, defer to the
++		 * async worker which will lock the pages with lock_page().
++		 */
++		if (trylock_zspage(zspage)) {
++			remove_zspage(class, zspage, ZS_EMPTY);
++			class_stat_dec(class, OBJ_ALLOCATED,
++				       class->objs_per_zspage);
++			zspage_to_free = zspage;
++		} else {
++			kick_deferred_free(pool);
++		}
++	}
+ 	spin_unlock(&pool->lock);
++
++	if (zspage_to_free) {
++		__free_zspage_lockless(pool, zspage_to_free);
++		atomic_long_sub(class->pages_per_zspage,
++					&pool->pages_allocated);
++	}
+ 	cache_free_handle(pool, handle);
+ }
+ EXPORT_SYMBOL_GPL(zs_free);
+@@ -1973,9 +2041,16 @@
+ 		get_zspage_mapping(zspage, &class_idx, &fullness);
+ 		VM_BUG_ON(fullness != ZS_EMPTY);
+ 		class = pool->size_class[class_idx];
++
+ 		spin_lock(&pool->lock);
+-		__free_zspage(pool, class, zspage);
++		class_stat_dec(class, ZS_EMPTY, 1);
++		class_stat_dec(class, OBJ_ALLOCATED, class->objs_per_zspage);
+ 		spin_unlock(&pool->lock);
++
++		/* The pages are locked and zspage is off-list: no pool lock needed */
++		__free_zspage_lockless(pool, zspage);
++		atomic_long_sub(class->pages_per_zspage,
++					&pool->pages_allocated);
+ 	}
+ };
+ 
+@@ -2029,11 +2104,13 @@
+ }
+ 
+ static unsigned long __zs_compact(struct zs_pool *pool,
+-				  struct size_class *class)
++				  struct size_class *class,
++				  unsigned int *left, u64 deadline)
+ {
+ 	struct zs_compact_control cc;
+ 	struct zspage *src_zspage;
+ 	struct zspage *dst_zspage = NULL;
++	struct zspage *zspage_to_free = NULL;
+ 	unsigned long pages_freed = 0;
+ 
+ 	/*
+@@ -2078,12 +2155,37 @@
+ 
+ 		if (putback_zspage(class, src_zspage) == ZS_EMPTY) {
+ 			migrate_write_unlock(src_zspage);
+-			free_zspage(pool, class, src_zspage);
+-			pages_freed += class->pages_per_zspage;
++			/*
++			 * Same split as zs_free(): unlink and account under
++			 * pool->lock, return the pages after dropping it so
++			 * put_page()/zone->lock cannot stall the pool.  If the
++			 * pages cannot be trylocked, leave the zspage queued
++			 * for the deferred worker.
++			 */
++			if (trylock_zspage(src_zspage)) {
++				remove_zspage(class, src_zspage, ZS_EMPTY);
++				class_stat_dec(class, OBJ_ALLOCATED,
++					       class->objs_per_zspage);
++				zspage_to_free = src_zspage;
++			} else {
++				kick_deferred_free(pool);
++			}
+ 		} else
+ 			migrate_write_unlock(src_zspage);
+ 		spin_unlock(&pool->lock);
++		if (zspage_to_free) {
++			__free_zspage_lockless(pool, zspage_to_free);
++			atomic_long_sub(class->pages_per_zspage,
++						&pool->pages_allocated);
++			pages_freed += class->pages_per_zspage;
++			zspage_to_free = NULL;
++		}
+ 		cond_resched();
++		/* Both pages are back on their lists or released. */
++		if (left && (!--*left || ktime_get_ns() >= deadline)) {
++			*left = 0;
++			return pages_freed;
++		}
+ 		spin_lock(&pool->lock);
+ 	}
+ 
+@@ -2116,7 +2218,7 @@
+ 		class = pool->size_class[i];
+ 		if (class->index != i)
+ 			continue;
+-		pages_freed += __zs_compact(pool, class);
++		pages_freed += __zs_compact(pool, class, NULL, 0);
+ 	}
+ 	atomic_long_add(pages_freed, &pool->stats.pages_compacted);
+ 	atomic_set(&pool->compaction_in_progress, 0);
+@@ -2124,6 +2226,35 @@
+ 	return pages_freed;
+ }
+ EXPORT_SYMBOL_GPL(zs_compact);
++
++/* Private to periodic Memcomp maintenance. Never retain page pointers. */
++int zs_compact_slice(struct zs_pool *pool, unsigned int *cursor,
++		     unsigned long *freed)
++{
++	unsigned int left = 512;
++	unsigned int i = *cursor ?: ZS_SIZE_CLASSES;
++	u64 deadline = ktime_get_ns() + 4 * NSEC_PER_MSEC;
++
++	*freed = 0;
++	if (atomic_xchg(&pool->compaction_in_progress, 1))
++		return -EBUSY;
++	while (i) {
++		struct size_class *class = pool->size_class[i - 1];
++
++		if (class->index == i - 1) {
++			*freed += __zs_compact(pool, class, &left, deadline);
++			if (!left)
++				break;
++		}
++		i--;
++		if (ktime_get_ns() >= deadline)
++			break;
++	}
++	*cursor = i;
++	atomic_long_add(*freed, &pool->stats.pages_compacted);
++	atomic_set(&pool->compaction_in_progress, 0);
++	return !!i;
++}
+ 
+ void zs_pool_stats(struct zs_pool *pool, struct zs_pool_stats *stats)
+ {
+diff --git a/mm/zs_slice.h b/mm/zs_slice.h
+new file mode 100644
+--- /dev/null
++++ b/mm/zs_slice.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef MM_ZS_SLICE_H
++#define MM_ZS_SLICE_H
++struct zs_pool;
++/* Cursor zero starts a pass. Return -EBUSY, 1 (resume), or 0 (done). */
++int zs_compact_slice(struct zs_pool *pool, unsigned int *cursor,
++                     unsigned long *freed);
++#endif

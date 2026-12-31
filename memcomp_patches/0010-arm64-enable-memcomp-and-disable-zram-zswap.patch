@@ -11,7 +11,7 @@ diff --git a/arch/arm64/configs/gki_defconfig b/arch/arm64/configs/gki_defconfig
 index cea2e6714582de94c80d36098162d9e36ef1155b..f1e121dd01cbad86db4fcc08efae0b441492849e 100644
 --- a/arch/arm64/configs/gki_defconfig
 +++ b/arch/arm64/configs/gki_defconfig
-@@ -324,7 +324,9 @@ CONFIG_ARM_SCPI_PROTOCOL=y
+@@ -324,7 +324,11 @@ CONFIG_ARM_SCPI_PROTOCOL=y
  # CONFIG_ARM_SCPI_POWER_DOMAIN is not set
  # CONFIG_EFI_ARMSTUB_DTB_LOADER is not set
  CONFIG_GNSS=y
@@ -19,6 +19,8 @@ index cea2e6714582de94c80d36098162d9e36ef1155b..f1e121dd01cbad86db4fcc08efae0b44
 +# CONFIG_ZRAM is not set
 +# CONFIG_ZSWAP is not set
 +CONFIG_MEMCOMP=y
++CONFIG_MEMCOMP_DEBUG_STATS=y
++CONFIG_MEMCOMP_PROACTIVE_CONTROLLER=y
  CONFIG_BLK_DEV_LOOP=y
  CONFIG_BLK_DEV_LOOP_MIN_COUNT=16
  CONFIG_BLK_DEV_RAM=y

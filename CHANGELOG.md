@@ -2,6 +2,14 @@
 
 本文件记录 houji-bore-kernel 的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased] — 2026-12-31（模块 v1.18.0：memcomp 整体改用 Pulse Kernel 源码）
+
+### Changed（变更）
+- 删除自研 memcomp 定制（LZ4KD 编解码/SDDC 去重差分/分层压缩/ZSTD 等级/ZMS 策略）；mm/memcomp 核心与 zsmalloc 同步为 Pulse Kernel（ltcdz5，GPL-2.0-only）版本
+- 开启 `CONFIG_MEMCOMP_PROACTIVE_CONTROLLER=y` 与 `CONFIG_MEMCOMP_DEBUG_STATS=y`（主动回收控制器：16%/20% 水位、PSI 45/12、冷却/退避）
+- 模块：去掉压缩算法/ZSTD 等级/分层压缩/SDDC/ZMS 开关与对应 UI，新增「主动回收」开关（`tweaks memcomp proactive 0|1`）；回写 swapfile 仍由模块创建挂载
+- 模块 v1.17.0 → v1.18.0（versionCode 11800）。
+
 ## [Unreleased] — 2026-12-30（模块 v1.17.0：SDDC 停用 + ZMS swapfile 修复 + 限额补齐）
 
 ### Changed（变更）

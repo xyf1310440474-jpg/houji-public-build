@@ -340,30 +340,13 @@ pre{
     <span class="dim small" id="zram-algo-cur" style="font-size:15px">--</span>
     <span class="dim small" id="zram-hint">由内核编译期决定，运行时不可切换</span>
   </div>
-  <div class="row" id="mc-tiered-row" style="margin-top:8px;flex-wrap:wrap;display:none">
-    <label class="dim small" style="min-width:96px">分层压缩</label>
-    <label class="sw"><input type="checkbox" id="sw-mc-tiered"><i></i></label>
-    <span class="dim small">直接回收走 LZ4、后台走 ZSTD（tiered）</span>
-  </div>
-  <div class="row" id="mc-sddc-row" style="margin-top:8px;flex-wrap:wrap;display:none;opacity:.55">
-    <label class="dim small" style="min-width:96px">SDDC 去重/差分</label>
-    <label class="sw" style="pointer-events:none"><input type="checkbox" id="sw-mc-sddc" disabled><i></i></label>
-    <span class="dim small">已停用（读回稳定性未过关，等上游修复后再开放）</span>
-  </div>
-  <div class="row" id="mc-zlevel-row" style="margin-top:8px;flex-wrap:wrap;display:none">
-    <label class="dim small" style="min-width:96px">ZSTD 等级</label>
-    <select id="mc-zstd-level" style="width:72px">
-      <option value="1">1</option><option value="2">2</option><option value="3">3</option>
-    </select>
-    <span class="dim small">1~3，越高压缩率越高、越吃 CPU</span>
-  </div>
-  <div class="row" id="mc-zms-row" style="margin-top:8px;flex-wrap:wrap;display:none">
-    <label class="dim small" style="min-width:96px">ZMS 冷页回写</label>
-    <label class="sw"><input type="checkbox" id="sw-mc-zms"><i></i></label>
-    <span class="dim small">冷页写回闪存（需 swap 落点）</span>
+  <div class="row" id="mc-proactive-row" style="margin-top:8px;flex-wrap:wrap;display:none">
+    <label class="dim small" style="min-width:96px">主动回收</label>
+    <label class="sw"><input type="checkbox" id="sw-mc-proactive"><i></i></label>
+    <span class="dim small">内存压力时主动回收冷页（Pulse memcomp proactive）</span>
   </div>
   <div class="row" id="mc-zswap-row" style="margin-top:8px;flex-wrap:wrap;display:none">
-    <label class="dim small" style="min-width:96px">ZMS 回写缓冲</label>
+    <label class="dim small" style="min-width:96px">回写缓冲</label>
     <select id="mc-zms-swap" style="width:100px">
       <option value="0">不建</option>
       <option value="256">256 MB</option>
@@ -374,7 +357,7 @@ pre{
       <option value="8192">8192 MB (8G)</option>
       <option value="16384">16384 MB (16G)</option>
     </select>
-    <span class="dim small">swapfile 大小（0=不建；开机自动 swapon）</span>
+    <span class="dim small">回写 swapfile 大小（0=不建；开机自动 swapon）</span>
   </div>
   <p class="hint" id="mc-stats-hint" style="display:none">—</p>
   <div class="row" id="zramwb-row" style="margin-top:8px;flex-wrap:wrap">
@@ -1064,25 +1047,11 @@ function render(d) {
     zaHintEl.textContent = mcOn ? 'memcomp 内存压缩器（内核实时）' : '由内核编译期决定，运行时不可切换';
   }
 
-  /* memcomp 扩展：tiered / zstd_level / zms + codec_stats / sddc 摘要 */
-  var mcTieredRow = $('#mc-tiered-row');
-  var mcTieredSw = $('#sw-mc-tiered');
-  if (mcTieredRow) mcTieredRow.style.display = (mcOn && mc.tiered !== null && mc.tiered !== undefined) ? '' : 'none';
-  if (mcTieredSw && mc.tiered !== null && mc.tiered !== undefined) setSwitch('#sw-mc-tiered', mc.tiered === 1);
-  var sddcKv0 = parseKv(mc.sddc);
-  var mcSddcRow = $('#mc-sddc-row');
-  var mcSddcSw = $('#sw-mc-sddc');
-  if (mcSddcRow) mcSddcRow.style.display = (mcOn && sddcKv0 && sddcKv0.enabled !== undefined) ? '' : 'none';
-  if (mcSddcSw) { mcSddcSw.checked = false; mcSddcSw.disabled = true; }
-  var mcZRow = $('#mc-zlevel-row');
-  var mcZSel = $('#mc-zstd-level');
-  if (mcZRow) mcZRow.style.display = (mcOn && mc.zstd_level !== null && mc.zstd_level !== undefined) ? '' : 'none';
-  if (mcZSel && mc.zstd_level !== null && mc.zstd_level !== undefined && document.activeElement !== mcZSel) mcZSel.value = String(mc.zstd_level);
-  var mcZmsRow = $('#mc-zms-row');
-  var zmsKv = parseKv(mc.zms);
-  var mcZmsSw = $('#sw-mc-zms');
-  if (mcZmsRow) mcZmsRow.style.display = (zmsKv && zmsKv.enabled !== undefined) ? '' : 'none';
-  if (mcZmsSw && zmsKv && zmsKv.enabled !== undefined) setSwitch('#sw-mc-zms', zmsKv.enabled === 1);
+  /* memcomp 扩展：主动回收 + 回写 swapfile */
+  var mcProRow = $('#mc-proactive-row');
+  var mcProSw = $('#sw-mc-proactive');
+  if (mcProRow) mcProRow.style.display = (mcOn && mc.proactive !== null && mc.proactive !== undefined) ? '' : 'none';
+  if (mcProSw && mc.proactive !== null && mc.proactive !== undefined) setSwitch('#sw-mc-proactive', mc.proactive === 1);
   var mcZSwapRow = $('#mc-zswap-row'), mcZSwapSel = $('#mc-zms-swap');
   var zswapv = mc.zms_swap_mb;
   if (mcZSwapRow) mcZSwapRow.style.display = (mcOn && zswapv !== undefined && zswapv !== null) ? '' : 'none';
@@ -1095,19 +1064,10 @@ function render(d) {
   var mcHint = $('#mc-stats-hint');
   if (mcHint) {
     var mparts = [];
-    if (mcOn && mc.codec_stats) {
-      String(mc.codec_stats).split(';').forEach(function (l) {
-        var f = l.trim().split(/\s+/);
-        if (f.length >= 4) {
-          var pg = parseInt(f[1], 10), og = parseInt(f[2], 10), cpp = parseInt(f[3], 10);
-          var rr = cpp > 0 ? (og / cpp) : 0;
-          mparts.push(f[0] + ' ' + (rr ? rr.toFixed(1) + 'x' : '--') + ' ' + pg + '页');
-        }
-      });
+    if (mcOn) {
+      if (mc.ratio) mparts.push('压缩比 ' + mc.ratio + 'x');
+      if (mc.proactive === 1) mparts.push('主动回收 ' + (mc.pstate || 'on'));
     }
-    var sddcKv = parseKv(mc.sddc);
-    if (sddcKv) mparts.push('SDDC 已停用');
-    if (zmsKv) mparts.push('ZMS ' + (zmsKv.enabled === 1 ? '开' : '关') + ' 已写 ' + (zmsKv.lifetime_written_mb || 0) + 'MB');
     if (mparts.length) { mcHint.style.display = ''; mcHint.textContent = mparts.join(' · '); }
     else { mcHint.style.display = 'none'; }
   }
@@ -1425,21 +1385,11 @@ function bindSwitch() {
       refresh(true, true);
     });
   });
-  var mcT = $('#sw-mc-tiered');
-  if (mcT) mcT.addEventListener('change', function () {
+  var mcPro = $('#sw-mc-proactive');
+  if (mcPro) mcPro.addEventListener('change', function () {
     if (T.busy) return;
     T.busy = true;
-    tk('memcomp tiered ' + (mcT.checked ? 1 : 0)).then(function (r) {
-      T.busy = false;
-      toast(lastLine(r.stdout) || lastLine(r.stderr) || '已切换');
-      refresh(true, true);
-    });
-  });
-  var mcSd = $('#sw-mc-sddc');
-  if (mcSd) mcSd.addEventListener('change', function () {
-    if (T.busy) return;
-    T.busy = true;
-    tk('memcomp sddc ' + (mcSd.checked ? 1 : 0)).then(function (r) {
+    tk('memcomp proactive ' + (mcPro.checked ? 1 : 0)).then(function (r) {
       T.busy = false;
       toast(lastLine(r.stdout) || lastLine(r.stderr) || '已切换');
       refresh(true, true);
@@ -1450,26 +1400,6 @@ function bindSwitch() {
     if (T.busy) return;
     T.busy = true;
     tk('memcomp zms_swap ' + mcZSw.value).then(function (r) {
-      T.busy = false;
-      toast(lastLine(r.stdout) || lastLine(r.stderr) || '已切换');
-      refresh(true, true);
-    });
-  });
-  var mcZ = $('#mc-zstd-level');
-  if (mcZ) mcZ.addEventListener('change', function () {
-    if (T.busy) return;
-    T.busy = true;
-    tk('memcomp zstd_level ' + mcZ.value).then(function (r) {
-      T.busy = false;
-      toast(lastLine(r.stdout) || lastLine(r.stderr) || '已设置');
-      refresh(true, true);
-    });
-  });
-  var mcZms = $('#sw-mc-zms');
-  if (mcZms) mcZms.addEventListener('change', function () {
-    if (T.busy) return;
-    T.busy = true;
-    tk('memcomp zms ' + (mcZms.checked ? 1 : 0)).then(function (r) {
       T.busy = false;
       toast(lastLine(r.stdout) || lastLine(r.stderr) || '已切换');
       refresh(true, true);

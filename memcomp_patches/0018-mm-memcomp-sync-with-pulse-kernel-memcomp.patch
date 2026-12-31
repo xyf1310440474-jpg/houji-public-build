@@ -1,0 +1,1711 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Eta <eta@local>
+Date: Wed, 31 Dec 2026 00:00:00 +0000
+Subject: [PATCH 18/19] mm/memcomp: sync core with Pulse Kernel memcomp (ltcdz5, GPL-2.0-only)
+
+---
+diff --git a/include/linux/memcomp.h b/include/linux/memcomp.h
+--- a/include/linux/memcomp.h
++++ b/include/linux/memcomp.h
+@@ -1,4 +1,7 @@
+ /* SPDX-License-Identifier: GPL-2.0 */
++/* Pulse Kernel memcomp interface modifications, Copyright (c) 2026 ltcdz5.
++ * Project: https://github.com/ltcdz5/gt5pro-pulse-kernel
++ */
+ #ifndef _LINUX_MEMCOMP_H
+ #define _LINUX_MEMCOMP_H
+ 
+diff --git a/mm/memcomp.c b/mm/memcomp.c
+--- a/mm/memcomp.c
++++ b/mm/memcomp.c
+@@ -8,6 +8,9 @@
+  * continued pressure a shrinker writes cold payloads to real swap.  Compressible
+  * payloads share packed slots; raw payloads use individual slots.  Refaults
+  * recover the payload according to the entry's backing format.
++ *
++ * Based on nakixii/memcomp. Pulse Kernel modifications
++ * Copyright (c) 2026 ltcdz5. Project: https://github.com/ltcdz5/gt5pro-pulse-kernel
+  *
+  * Metadata is kept deliberately small: entries carry no private mutex
+  * (payload state is serialized by a hashed lock table), and a swap-backed
+@@ -44,6 +47,7 @@
+ #include <linux/percpu.h>
+ #include <linux/preempt.h>
+ #include <linux/psi.h>
++#include <linux/sched/loadavg.h>
+ #include <linux/seq_file.h>
+ #include <linux/printk.h>
+ #include <linux/rmap.h>
+@@ -66,6 +70,7 @@
+ #include <linux/sched/mm.h>
+ #include <linux/xarray.h>
+ #include <linux/zsmalloc.h>
++#include "zs_slice.h"
+ 
+ #include <crypto/internal/zstd-internal.h>
+ 
+@@ -531,12 +536,18 @@
+ static atomic64_t
+ 	memcomp_comp_budget_waits[MEMCOMP_RECLAIM_SOURCE_NR];
+ 
+-static void memcomp_lease_timing_add(atomic64_t *calls, atomic64_t *total,
+-				     atomic64_t *max, u64 ns)
++static bool memcomp_lease_timing __ro_after_init;
++
++static int __init memcomp_lease_timing_setup(char *value)
++{
++	return !kstrtobool(value, &memcomp_lease_timing);
++}
++__setup("memcomp.lease_timing=", memcomp_lease_timing_setup);
++
++static void memcomp_lease_timing_add(atomic64_t *total, atomic64_t *max, u64 ns)
+ {
+ 	s64 old = atomic64_read(max);
+ 
+-	atomic64_inc(calls);
+ 	atomic64_add(ns, total);
+ 	while ((s64)ns > old) {
+ 		s64 prev = atomic64_cmpxchg(max, old, ns);
+@@ -1172,8 +1183,36 @@
+  */
+ 
+ #ifdef CONFIG_MEMCOMP_KUNIT_TEST
+-/* Fixture mode; synthetic swap tests must not access a real device. */
+-static bool mc16_kunit_real_swap;
++/* A test-enabled kernel can also boot normally with real swap. Only the
++ * boot-time suite uses synthetic slots, except for its real I/O fixtures.
++ */
++static bool mc16_kunit_real_swap = true;
++static DEFINE_MUTEX(mc16_kunit_suite_lock);
++
++static void mc16_swap_suite_release(struct kunit_suite *suite)
++{
++	mutex_unlock(&mc16_kunit_suite_lock);
++}
++
++static int mc16_swap_suite_init(struct kunit_suite *suite)
++{
++	if (!mutex_trylock(&mc16_kunit_suite_lock))
++		return -EBUSY;
++#ifdef CONFIG_SWAP
++	if (READ_ONCE(total_swap_pages)) {
++		mc16_swap_suite_release(suite);
++		return -EBUSY;
++	}
++#endif
++	WRITE_ONCE(mc16_kunit_real_swap, false);
++	return 0;
++}
++
++static void mc16_swap_suite_exit(struct kunit_suite *suite)
++{
++	WRITE_ONCE(mc16_kunit_real_swap, true);
++	mc16_swap_suite_release(suite);
++}
+ 
+ static atomic_t memcomp_kunit_slot_puts = ATOMIC_INIT(0);
+ static atomic_t memcomp_kunit_slot_dups = ATOMIC_INIT(0);
+@@ -1339,6 +1378,51 @@
+ 	return total;
+ }
+ 
++/*
++ * zsmalloc keeps partially used pages until its shrinker happens to run.
++ * Without backing swap the memcomp shrinker is inactive, so a large burst
++ * release can leave the pool physically under-utilized after reclaim has
++ * already restored MemAvailable.  Rectify persistent waste off hot paths,
++ * with confirmation and exponential backoff to avoid needless full scans.
++ */
++#define MEMCOMP_POOL_COMPACT_INTERVAL		(60UL * HZ)
++#define MEMCOMP_POOL_COMPACT_MIN_BYTES		(256ULL << 20)
++#define MEMCOMP_POOL_COMPACT_MIN_WASTE		(64ULL << 20)
++#define MEMCOMP_POOL_COMPACT_MAX_UTIL_PCT	75ULL
++#define MEMCOMP_POOL_COMPACT_MAX_BACKOFF	5U
++
++static atomic64_t memcomp_pool_compact_runs = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pool_compact_no_progress = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pool_compact_skipped = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pool_compact_swap_skips = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pool_compact_pages_freed = ATOMIC64_INIT(0);
++static atomic_t memcomp_pool_compact_samples = ATOMIC_INIT(0);
++static atomic_t memcomp_pool_compact_backoff = ATOMIC_INIT(0);
++
++static bool memcomp_pool_compact_wanted(u64 pool_bytes, u64 payload_bytes)
++{
++	u64 waste;
++
++	if (pool_bytes < MEMCOMP_POOL_COMPACT_MIN_BYTES ||
++	    payload_bytes >= pool_bytes)
++		return false;
++	waste = pool_bytes - payload_bytes;
++	if (waste < MEMCOMP_POOL_COMPACT_MIN_WASTE)
++		return false;
++	return payload_bytes * 100 <
++	       pool_bytes * MEMCOMP_POOL_COMPACT_MAX_UTIL_PCT;
++}
++
++#define MEMCOMP_POOL_COMPACT_CONFIRM (10UL * HZ)
++
++/* A half-empty pool of at least 256 MiB has at least 128 MiB slack.
++ * Require two severe samples before shortening the normal interval.
++ */
++static bool memcomp_pool_severe(u64 pool, u64 payload)
++{
++	return pool >= MEMCOMP_POOL_COMPACT_MIN_BYTES && payload <= pool / 2;
++}
++
+ #ifdef CONFIG_MEMCOMP_DEBUG_STATS
+ static unsigned int memcomp_pool_huge_class_size(void)
+ {
+@@ -1362,6 +1446,130 @@
+ 		freed += zs_compact(memcomp_pools[i]);
+ 
+ 	return freed;
++}
++
++/* Keep the two periodic maintenance jobs from competing for pool locks. */
++static DEFINE_MUTEX(memcomp_maintenance_lock);
++static void memcomp_pool_compact_worker(struct work_struct *work);
++static DECLARE_DELAYED_WORK(memcomp_pool_compact_work,
++			    memcomp_pool_compact_worker);
++
++static bool memcomp_pool_compact_swap_active(void)
++{
++#ifdef CONFIG_SWAP
++	return READ_ONCE(total_swap_pages) > 0;
++#else
++	return false;
++#endif
++}
++
++static atomic64_t compact_busy, compact_total_ns, compact_max_ns;
++static atomic64_t compact_truncated;
++
++static void memcomp_pool_compact_worker(struct work_struct *work)
++{
++	unsigned long delay = MEMCOMP_POOL_COMPACT_INTERVAL;
++	/* Only this delayed work owns the pass state. */
++	static unsigned int cursor, slices;
++	static bool fast_pending;
++	bool early = fast_pending;
++	static unsigned long pass_freed;
++	unsigned long freed;
++	u64 start, elapsed;
++	int ret;
++	unsigned int backoff;
++	u64 pool_bytes;
++	u64 payload_bytes;
++	int samples;
++
++	(void)work;
++	fast_pending = false;
++	if (!memcomp_is_enabled())
++		goto reschedule;
++	if (memcomp_pool_compact_swap_active()) {
++		cursor = 0;
++		atomic_set(&memcomp_pool_compact_samples, 0);
++		atomic_set(&memcomp_pool_compact_backoff, 0);
++		atomic64_inc(&memcomp_pool_compact_swap_skips);
++		goto reschedule;
++	}
++
++	pool_bytes = memcomp_pool_total_size();
++	payload_bytes = atomic64_read(&memcomp_compressed_bytes);
++	if (!cursor && !memcomp_pool_compact_wanted(pool_bytes, payload_bytes)) {
++		atomic_set(&memcomp_pool_compact_samples, 0);
++		atomic_set(&memcomp_pool_compact_backoff, 0);
++		atomic64_inc(&memcomp_pool_compact_skipped);
++		goto reschedule;
++	}
++
++	if (early && !memcomp_pool_severe(pool_bytes, payload_bytes)) {
++		/* Still fragmented, but no longer severe. Finish the original wait. */
++		delay -= MEMCOMP_POOL_COMPACT_CONFIRM;
++		goto reschedule;
++	}
++	samples = atomic_read(&memcomp_pool_compact_samples);
++	if (samples < 2)
++		samples = atomic_inc_return(&memcomp_pool_compact_samples);
++	if (samples < 2) {
++		if (memcomp_pool_severe(pool_bytes, payload_bytes)) {
++			fast_pending = true;
++			delay = MEMCOMP_POOL_COMPACT_CONFIRM;
++		}
++		goto reschedule;
++	}
++
++	if (!mutex_trylock(&memcomp_maintenance_lock)) {
++		atomic64_inc(&memcomp_pool_compact_skipped);
++		goto reschedule;
++	}
++	BUILD_BUG_ON(MEMCOMP_NR_POOLS != 1);
++	if (!cursor) {
++		slices = 0;
++		pass_freed = 0;
++	}
++	start = ktime_get_ns();
++	ret = zs_compact_slice(memcomp_pools[0], &cursor, &freed);
++	elapsed = ktime_get_ns() - start;
++	mutex_unlock(&memcomp_maintenance_lock);
++	if (ret == -EBUSY) {
++		atomic64_inc(&compact_busy);
++		goto reschedule;
++	}
++	atomic64_add(elapsed, &compact_total_ns);
++	if (elapsed > atomic64_read(&compact_max_ns))
++		atomic64_set(&compact_max_ns, elapsed);
++	atomic64_inc(&memcomp_pool_compact_runs);
++	atomic64_add(freed, &memcomp_pool_compact_pages_freed);
++	pass_freed += freed;
++	if (ret) {
++		if (++slices >= 1024) {
++			/* Pause without discarding the current size class. */
++			slices = 0;
++			atomic64_inc(&compact_truncated);
++		} else {
++			delay = msecs_to_jiffies(50);
++		}
++		goto reschedule;
++	}
++	cursor = 0;
++	if (pass_freed) {
++		atomic_set(&memcomp_pool_compact_samples, 0);
++		atomic_set(&memcomp_pool_compact_backoff, 0);
++	} else {
++		atomic64_inc(&memcomp_pool_compact_no_progress);
++		atomic_set(&memcomp_pool_compact_samples, 1);
++		backoff = atomic_inc_return(&memcomp_pool_compact_backoff);
++		if (backoff > MEMCOMP_POOL_COMPACT_MAX_BACKOFF) {
++			backoff = MEMCOMP_POOL_COMPACT_MAX_BACKOFF;
++			atomic_set(&memcomp_pool_compact_backoff, backoff);
++		}
++		delay <<= backoff;
++	}
++
++reschedule:
++	queue_delayed_work(system_power_efficient_wq,
++			   &memcomp_pool_compact_work, delay);
+ }
+ 
+ static u8 memcomp_select_pool_idx(void)
+@@ -3171,15 +3379,17 @@
+ 			 MEMCOMP_RECLAIM_SOURCE_NR))
+ 		source = MEMCOMP_RECLAIM_DIRECT;
+ #ifdef CONFIG_MEMCOMP_DEBUG_STATS
+-	lease_start = ktime_get_ns();
++	lease_start = memcomp_lease_timing ? ktime_get_ns() : 0;
+ #endif
+ 	ctx = memcomp_get_comp_ctx(mode, &miss, source);
+ #ifdef CONFIG_MEMCOMP_DEBUG_STATS
+-	if (ctx)
+-		memcomp_lease_timing_add(&memcomp_lease_get_calls,
+-					 &memcomp_lease_get_ns,
+-					 &memcomp_lease_get_max_ns,
+-					 ktime_get_ns() - lease_start);
++	if (ctx) {
++		if (memcomp_lease_timing)
++			memcomp_lease_timing_add(&memcomp_lease_get_ns,
++						 &memcomp_lease_get_max_ns,
++						 ktime_get_ns() - lease_start);
++		atomic64_inc(&memcomp_lease_get_calls);
++	}
+ #endif
+ 	if (ctx) {
+ 		driver = memcomp_compress_ctx_driver(ctx);
+@@ -3215,14 +3425,15 @@
+ 	lockdep_assert_held(&ctx->lock);
+ 	memcomp_ctx_timing_account(&ctx->timing);
+ #ifdef CONFIG_MEMCOMP_DEBUG_STATS
+-	lease_start = ktime_get_ns();
++	lease_start = memcomp_lease_timing ? ktime_get_ns() : 0;
+ #endif
+ 	memcomp_put_comp_ctx(ctx);
+ #ifdef CONFIG_MEMCOMP_DEBUG_STATS
+-	memcomp_lease_timing_add(&memcomp_lease_put_calls,
+-				 &memcomp_lease_put_ns,
+-				 &memcomp_lease_put_max_ns,
+-				 ktime_get_ns() - lease_start);
++	if (memcomp_lease_timing)
++		memcomp_lease_timing_add(&memcomp_lease_put_ns,
++					 &memcomp_lease_put_max_ns,
++					 ktime_get_ns() - lease_start);
++	atomic64_inc(&memcomp_lease_put_calls);
+ #endif
+ }
+ 
+@@ -3395,7 +3606,7 @@
+ }
+ 
+ static int
+-memcomp_prepare_payload_locked(struct memcomp_reclaim_ctx **ctxp,
++memcomp_prepare_nonuniform_locked(struct memcomp_reclaim_ctx **ctxp,
+ 			       const void *src, unsigned int src_len,
+ 				   unsigned int *length,
+ 				   unsigned long *handle, u8 *pool_idx,
+@@ -3410,7 +3621,6 @@
+ 	enum memcomp_compress_timing_outcome timing_outcome;
+ 	enum memcomp_raw_reason raw_reason = MEMCOMP_RAW_NONE;
+ 	void *compressed;
+-	unsigned long element;
+ 	unsigned int huge_class_size;
+ 	unsigned int dst_len;
+ 	u64 timing_start;
+@@ -3419,12 +3629,6 @@
+ 	int ret;
+ 
+ 	lockdep_assert_held(&ctx->lock);
+-
+-	if (page_same_filled(src, &element)) {
+-		*length = 0;
+-		*handle = element;
+-		return 0;
+-	}
+ 
+ 	target = memcomp_select_pool_idx();
+ 	pool = memcomp_pools[target];
+@@ -3535,6 +3739,24 @@
+ 	return 0;
+ }
+ 
++static inline int
++memcomp_prepare_payload_locked(struct memcomp_reclaim_ctx **ctxp,
++			       const void *src, unsigned int src_len,
++				   unsigned int *length,
++				   unsigned long *handle, u8 *pool_idx,
++				   bool allow_provisional_raw,
++				   struct memcomp_store_ctx *store)
++{
++	lockdep_assert_held(&(*ctxp)->lock);
++	if (page_same_filled(src, handle)) {
++		*length = 0;
++		return 0;
++	}
++	return memcomp_prepare_nonuniform_locked(ctxp, src, src_len, length,
++						handle, pool_idx,
++						allow_provisional_raw, store);
++}
++
+ static int memcomp_prepare_payload(const void *src, unsigned int src_len,
+ 				   unsigned int *length,
+ 				       unsigned long *handle,
+@@ -3543,20 +3765,18 @@
+ 				       bool allow_provisional_raw)
+ {
+ 	struct memcomp_reclaim_ctx *ctx;
+-	unsigned long element;
+ 	int ret;
+ 
+ 	/* Same-filled shmem pages do not need a compression workspace. */
+-	if (page_same_filled(src, &element)) {
++	if (page_same_filled(src, handle)) {
+ 		*length = 0;
+-		*handle = element;
+ 		return 0;
+ 	}
+ 
+ 	ctx = memcomp_get_comp_ctx(mode, NULL, MEMCOMP_RECLAIM_DIRECT);
+ 	if (!ctx)
+ 		return -EBUSY;
+-	ret = memcomp_prepare_payload_locked(&ctx, src, src_len, length,
++	ret = memcomp_prepare_nonuniform_locked(&ctx, src, src_len, length,
+ 					     handle, pool_idx,
+ 					     allow_provisional_raw, NULL);
+ 	WARN_ON_ONCE(!ctx);
+@@ -3794,7 +4014,7 @@
+ 		if (get_nr_swap_pages() <= 0)
+ 			return -ENOSPC;
+ 		memcomp_writeback_slots_free =
+-			get_swap_pages(want, memcomp_writeback_slot_pool, 0);
++			get_swap_pages(want, memcomp_writeback_slot_pool, 1);
+ 		if (!memcomp_writeback_slots_free)
+ 			return get_nr_swap_pages() <= 0 ? -ENOSPC : -ENOMEM;
+ 		/* Mark the whole reservation, including slots later returned unused. */
+@@ -4642,25 +4862,26 @@
+ 	rcu_read_unlock();
+ }
+ 
+-#include "memcomp/zero_load.h"
+-
+-static vm_fault_t memcomp_fault_sigbus_or_retry(struct vm_fault *vmf)
+-{
+-	struct vm_area_struct *vma = vmf->vma;
+-
+-	if (!memcomp_pte_map_lock(vma->vm_mm, vmf->pmd, vmf->address,
++/* A competing fault can replace the PTE during allocation or charging. */
++static vm_fault_t memcomp_fault_error_or_retry(struct vm_fault *vmf,
++					       vm_fault_t error)
++{
++	if (!memcomp_pte_map_lock(vmf->vma->vm_mm, vmf->pmd, vmf->address,
+ 				  &vmf->pte, &vmf->ptl))
+ 		return 0;
+-	if (!pte_same(ptep_get(vmf->pte), vmf->orig_pte)) {
+-		memcomp_pte_unmap_unlock(vmf->pte, vmf->ptl);
+-		vmf->pte = NULL;
+-		return 0;
+-	}
+-
++	if (!pte_same(ptep_get(vmf->pte), vmf->orig_pte))
++		error = 0;
+ 	memcomp_pte_unmap_unlock(vmf->pte, vmf->ptl);
+ 	vmf->pte = NULL;
+-	return VM_FAULT_SIGBUS;
+-}
++	return error;
++}
++
++static vm_fault_t memcomp_fault_sigbus_or_retry(struct vm_fault *vmf)
++{
++	return memcomp_fault_error_or_retry(vmf, VM_FAULT_SIGBUS);
++}
++
++#include "memcomp/zero_load.h"
+ 
+ /*
+  * Map @page of the locked @folio at @address, where @ptep, locked, holds
+@@ -5242,6 +5463,9 @@
+ 		goto err_pools;
+ 	/* Make every initialized resource visible before enabling callers. */
+ 	smp_store_release(&memcomp_enabled, true);
++	queue_delayed_work(system_power_efficient_wq,
++			   &memcomp_pool_compact_work,
++			   MEMCOMP_POOL_COMPACT_INTERVAL);
+ 	pr_info("using %s\n", memcomp_compressor);
+ 
+ 	return 0;
+@@ -5424,6 +5648,31 @@
+ 			  memcomp_pool_total_size());
+ }
+ 
++static ssize_t pool_compact_stats_show(struct kobject *kobj,
++				       struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf,
++		"runs %llu\n"
++		"no_progress %llu\n"
++		"skipped %llu\n"
++		"swap_skips %llu\n"
++		"pages_freed %llu\n"
++		"samples %d\n"
++		"backoff %d\n"
++		"busy %llu\ntotal_ns %llu\nmax_ns %llu\ntruncated %llu\n",
++		(u64)atomic64_read(&memcomp_pool_compact_runs),
++		(u64)atomic64_read(&memcomp_pool_compact_no_progress),
++		(u64)atomic64_read(&memcomp_pool_compact_skipped),
++		(u64)atomic64_read(&memcomp_pool_compact_swap_skips),
++		(u64)atomic64_read(&memcomp_pool_compact_pages_freed),
++		atomic_read(&memcomp_pool_compact_samples),
++		atomic_read(&memcomp_pool_compact_backoff),
++		(u64)atomic64_read(&compact_busy),
++		(u64)atomic64_read(&compact_total_ns),
++		(u64)atomic64_read(&compact_max_ns),
++		(u64)atomic64_read(&compact_truncated));
++}
++
+ static ssize_t compressor_show(struct kobject *kobj,
+ 			       struct kobj_attribute *attr, char *buf)
+ {
+@@ -5571,9 +5820,10 @@
+  *
+  */
+ 
+-#define MEMCOMP_PC_LOW_PCT		8
+-#define MEMCOMP_PC_HIGH_PCT		28
++#define MEMCOMP_PC_LOW_PCT		16
++#define MEMCOMP_PC_HIGH_PCT		20
+ #define MEMCOMP_PC_REQUEST_BYTES	(8UL << 20)
++#define MEMCOMP_PC_STEP_PAGES		((1UL << 20) >> PAGE_SHIFT)
+ #define MEMCOMP_PC_WINDOW		(60UL * HZ)
+ #define MEMCOMP_PC_RETRY_DELAY		HZ
+ #define MEMCOMP_PC_RETRY_WINDOW		(5UL * HZ)
+@@ -5581,15 +5831,17 @@
+ #define MEMCOMP_PC_CPU_BUSY		2500UL
+ #define MEMCOMP_PC_MEM_FULL		40UL
+ #define MEMCOMP_PC_PSI_START		45UL
+-#define MEMCOMP_PC_PSI_FIXED_1		1024UL
+ #define MEMCOMP_PC_PSI_STOP		12UL
+ #define MEMCOMP_PC_BACKOFF_DELAY	(5UL * 60UL * HZ)
+-#define MEMCOMP_PC_AUTO_INTERVAL (90UL * HZ)
++#define MEMCOMP_PC_AUTO_INTERVAL	MEMCOMP_PC_POLL_INTERVAL
++#define MEMCOMP_PC_COOLDOWN_SLOTS	64
++#define MEMCOMP_PC_COOLDOWN_GOOD	(90UL * HZ)
++#define MEMCOMP_PC_COOLDOWN_SLOW	(180UL * HZ)
+ #define MEMCOMP_PC_SCAN_LIMIT 512
+ #define MEMCOMP_PC_TASK_LIMIT 256
+-#define MEMCOMP_PC_MIN_ANON ((32UL << 20) >> PAGE_SHIFT)
++#define MEMCOMP_PC_MIN_ANON ((16UL << 20) >> PAGE_SHIFT)
+ #define MEMCOMP_PC_MAX_ACTIONS		8
+-#define MEMCOMP_PC_WINDOW_BYTES		(128UL << 20)
++#define MEMCOMP_PC_WINDOW_BYTES		(64UL << 20)
+ 
+ enum memcomp_pc_owner {
+ 	MEMCOMP_PC_OWNER_NONE,
+@@ -5621,12 +5873,22 @@
+ 	[MEMCOMP_PC_BACKOFF] = "backoff",
+ };
+ 
++enum memcomp_pc_wait_reason {
++	MEMCOMP_PC_WAIT_NONE,
++	MEMCOMP_PC_WAIT_SUCCESS,
++	MEMCOMP_PC_WAIT_CANDIDATE,
++	MEMCOMP_PC_WAIT_BACKOFF,
++	MEMCOMP_PC_WAIT_WINDOW,
++};
++
+ struct memcomp_proactive {
+ 	bool enabled;
+ 	bool armed;
+ 	bool force;
+ 	bool psi_active;
+ 	enum memcomp_pc_state state;
++	enum memcomp_pc_wait_reason wait_reason;
++	u64 generation;
+ 	enum memcomp_pc_owner owner;
+ 	struct mem_cgroup *target;
+ 	int target_pid;
+@@ -5638,10 +5900,21 @@
+ 	u64 window_reclaimed_pages;
+ };
+ 
++struct memcomp_pc_history {
++	int uid;
++	u64 css_serial;
++	unsigned long cooldown_until;
++	unsigned long refault_mark;
++	unsigned long reclaimed_pages;
++};
++
+ static DEFINE_MUTEX(memcomp_pc_lock);
++/* Serialize sysfs control operations that may queue or cancel worker work. */
++static DEFINE_MUTEX(memcomp_pc_ctrl_lock);
+ static struct memcomp_proactive memcomp_pc = {
+ 	.state = MEMCOMP_PC_DISABLED,
+ };
++static struct memcomp_pc_history memcomp_pc_history[MEMCOMP_PC_COOLDOWN_SLOTS];
+ static atomic64_t memcomp_pc_requests = ATOMIC64_INIT(0);
+ static atomic64_t memcomp_pc_requested_pages = ATOMIC64_INIT(0);
+ static atomic64_t memcomp_pc_reclaimed_pages = ATOMIC64_INIT(0);
+@@ -5649,9 +5922,24 @@
+ static atomic64_t memcomp_pc_skipped_high = ATOMIC64_INIT(0);
+ static atomic64_t memcomp_pc_skipped_budget = ATOMIC64_INIT(0);
+ static atomic64_t memcomp_pc_skipped_cooldown = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_skipped_success_wait = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_skipped_retry_wait = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_skipped_backoff_wait = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_skipped_window_wait = ATOMIC64_INIT(0);
+ static atomic64_t memcomp_pc_work_runs = ATOMIC64_INIT(0);
+ static atomic64_t memcomp_pc_selection_attempts = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_select_mode_rejects = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_select_anon_rejects = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_select_cold_rejects = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_select_rank_rejects = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_select_protected_rejects = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_select_cooldown_rejects = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_select_refault_rejects = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_select_tryget_rejects = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_select_recheck_rejects = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_selected = ATOMIC64_INIT(0);
+ static atomic64_t memcomp_pc_scan_truncated = ATOMIC64_INIT(0);
++static atomic64_t memcomp_pc_notifications_coalesced = ATOMIC64_INIT(0);
+ static atomic64_t memcomp_pc_worker_ns = ATOMIC64_INIT(0);
+ static atomic64_t memcomp_pc_psi_cpu = ATOMIC64_INIT(0);
+ static atomic64_t memcomp_pc_psi_mem_full = ATOMIC64_INIT(0);
+@@ -5662,31 +5950,27 @@
+ static DECLARE_DELAYED_WORK(memcomp_pc_work, memcomp_proactive_work);
+ 
+ #ifdef CONFIG_PSI
+-static unsigned long memcomp_pc_psi_avg(enum psi_res res, bool full,
+-					 unsigned int window)
+-{
+-	unsigned long avg;
+-	int index = res * 2 + full;
+-
++static bool memcomp_pc_pressure_allowed(bool below_low, unsigned long available_pct)
++{
++	unsigned long cpu, mem_full, mem_some60;
++
++	/* psi_init() leaves avgs_lock uninitialized on a psi=0 boot. */
++	if (static_branch_likely(&psi_disabled)) {
++		memcomp_pc.psi_active = false;
++		atomic64_inc(&memcomp_pc_psi_skipped);
++		return false;
++	}
+ 	mutex_lock(&psi_system.avgs_lock);
+-	avg = psi_system.avg[index][window == 10 ? 0 : window == 60 ? 1 : 2];
++	cpu = div_u64((u64)psi_system.avg[PSI_CPU * 2][0] * 100, FIXED_1);
++	mem_full = div_u64((u64)psi_system.avg[PSI_MEM * 2 + 1][0] * 100, FIXED_1);
++	mem_some60 = div_u64((u64)psi_system.avg[PSI_MEM * 2][1] * 100, FIXED_1);
+ 	mutex_unlock(&psi_system.avgs_lock);
+-
+-	return div_u64((u64)avg * 100, MEMCOMP_PC_PSI_FIXED_1);
+-}
+-
+-static bool memcomp_pc_pressure_allowed(bool below_low, unsigned long available_pct)
+-{
+-	unsigned long cpu, mem_full, mem_some60;
+-
+-	cpu = memcomp_pc_psi_avg(PSI_CPU, false, 10);
+ 	atomic64_set(&memcomp_pc_psi_cpu, cpu);
+ 	if (cpu >= MEMCOMP_PC_CPU_BUSY) {
+ 		memcomp_pc.psi_active = false;
+ 		atomic64_inc(&memcomp_pc_psi_skipped);
+ 		return false;
+ 	}
+-	mem_full = memcomp_pc_psi_avg(PSI_MEM, true, 10);
+ 	atomic64_set(&memcomp_pc_psi_mem_full, mem_full);
+ 	if (mem_full >= MEMCOMP_PC_MEM_FULL) {
+ 		memcomp_pc.psi_active = false;
+@@ -5694,7 +5978,6 @@
+ 		return false;
+ 	}
+ 
+-	mem_some60 = memcomp_pc_psi_avg(PSI_MEM, false, 60);
+ 	if (memcomp_pc.psi_active) {
+ 		if (available_pct >= MEMCOMP_PC_HIGH_PCT ||
+ 		    (!below_low && mem_some60 <= MEMCOMP_PC_PSI_STOP)) {
+@@ -5704,8 +5987,7 @@
+ 		return true;
+ 	}
+ 
+-	if (!below_low && available_pct > MEMCOMP_PC_LOW_PCT &&
+-	    mem_some60 < MEMCOMP_PC_PSI_START)
++	if (!below_low && mem_some60 < MEMCOMP_PC_PSI_START)
+ 		return false;
+ 
+ 	memcomp_pc.psi_active = true;
+@@ -5717,6 +5999,21 @@
+ 	return true;
+ }
+ #endif
++
++/* si_mem_available() clamps deficits to zero. Only automatic work may
++ * start at zero, with the same pressure, budget and eligibility checks.
++ */
++static bool memcomp_pc_watermarks(long available, unsigned long total,
++                                  bool automatic, bool *low, unsigned long *pct)
++{
++	*low = false;
++	*pct = 0;
++	if (!total || available < 0 || (!available && !automatic))
++		return false;
++	*pct = (u64)available * 100 / total;
++	*low = (u64)available * 100 < (u64)total * MEMCOMP_PC_LOW_PCT;
++	return *pct < MEMCOMP_PC_HIGH_PCT;
++}
+ 
+ static bool memcomp_pc_above_high(void)
+ {
+@@ -5728,17 +6025,7 @@
+ 	return (u64)available * 100 >= (u64)total * MEMCOMP_PC_HIGH_PCT;
+ }
+ 
+-static bool memcomp_pc_below_low(void)
+-{
+-	long available = si_mem_available();
+-	unsigned long total = totalram_pages();
+-
+-	if (available <= 0 || !total)
+-		return false;
+-	return (u64)available * 100 < (u64)total * MEMCOMP_PC_LOW_PCT;
+-}
+-
+-static bool memcomp_pc_uid_group(struct mem_cgroup *memcg)
++static bool memcomp_pc_uid_group(struct mem_cgroup *memcg, int *uid_out)
+ {
+ 	struct cgroup *group = memcg->css.cgroup;
+ 	struct cgroup *parent = cgroup_parent(group);
+@@ -5753,54 +6040,180 @@
+ 	if (cgroup_name(group, name, sizeof(name)) >= sizeof(name) ||
+ 	    strncmp(name, "uid_", 4) || kstrtouint(name + 4, 10, &uid))
+ 		return false;
+-	return uid >= 10000;
+-}
+-
+-static bool memcomp_pc_background(struct mem_cgroup *root)
+-{
+-	struct mem_cgroup *memcg = NULL;
++	if (uid < 10000 || uid > INT_MAX)
++		return false;
++	if (uid_out)
++		*uid_out = uid;
++	return true;
++}
++
++enum memcomp_pc_guard {
++	PC_ALLOWED,
++	PC_MIN, PC_LOW, PC_HIGH,
++	PC_ADJ, PC_EMPTY, PC_GROUP_LIMIT, PC_TASK_LIMIT,
++	PC_GUARD_COUNT,
++};
++
++/* Selection and in-flight protection checks have different denominators. */
++static atomic64_t memcomp_pc_guard_stats[2][PC_GUARD_COUNT];
++
++static enum memcomp_pc_guard memcomp_pc_busy(struct page_counter *counter)
++{
++	/* Targeted reclaim ignores the target's own protection. */
++	if (READ_ONCE(counter->min))
++		return PC_MIN;
++	if (READ_ONCE(counter->low))
++		return PC_LOW;
++	if (page_counter_read(counter) > READ_ONCE(counter->high))
++		return PC_HIGH;
++	return PC_ALLOWED;
++}
++
++static bool memcomp_pc_background(struct mem_cgroup *root, bool recheck)
++{
++	struct mem_cgroup *memcg = NULL, *parent;
+ 	unsigned int groups = 0, tasks = 0;
++	enum memcomp_pc_guard reason;
++
++	for (parent = parent_mem_cgroup(root); parent && !mem_cgroup_is_root(parent);
++	     parent = parent_mem_cgroup(parent)) {
++		reason = memcomp_pc_busy(&parent->memory);
++		if (reason)
++			goto denied;
++	}
+ 
+ 	while ((memcg = mem_cgroup_iter(root, memcg, NULL))) {
+ 		struct css_task_iter iter;
+ 		struct task_struct *task;
+-		bool allowed = true;
+-
+-		if (++groups > MEMCOMP_PC_TASK_LIMIT)
++
++		if (++groups > MEMCOMP_PC_TASK_LIMIT) {
++			reason = PC_GROUP_LIMIT;
++			goto reject;
++		}
++		reason = memcomp_pc_busy(&memcg->memory);
++		/* A deleted child can retain charges and its old high after
++		 * css_offline. It no longer has a live high reclaim owner.
++		 * Keep task checks and the traversal bound even for that CSS.
++		 */
++		if (reason == PC_HIGH && memcg != root && !mem_cgroup_online(memcg))
++			reason = PC_ALLOWED;
++		if (reason)
+ 			goto reject;
+ 		css_task_iter_start(&memcg->css, CSS_TASK_ITER_PROCS, &iter);
+ 		while ((task = css_task_iter_next(&iter))) {
+-			if (++tasks > MEMCOMP_PC_TASK_LIMIT ||
+-			    READ_ONCE(task->signal->oom_score_adj) < 900) {
+-				allowed = false;
++			if (++tasks > MEMCOMP_PC_TASK_LIMIT) {
++				reason = PC_TASK_LIMIT;
++				break;
++			}
++			if (READ_ONCE(task->signal->oom_score_adj) < 900) {
++				reason = PC_ADJ;
+ 				break;
+ 			}
+ 		}
+ 		css_task_iter_end(&iter);
+-		if (!allowed)
++		if (reason)
+ 			goto reject;
+ 	}
+-	return tasks != 0;
++	if (tasks)
++		return true;
++	reason = PC_EMPTY;
++	goto denied;
+ 
+ reject:
+ 	mem_cgroup_iter_break(root, memcg);
++denied:
++	atomic64_inc(&memcomp_pc_guard_stats[recheck][reason]);
+ 	return false;
+ }
+ 
+-static struct mem_cgroup *memcomp_pc_select(void)
++static struct memcomp_pc_history *memcomp_pc_history_find(int uid)
++{
++	int i;
++
++	for (i = 0; i < MEMCOMP_PC_COOLDOWN_SLOTS; i++)
++		if (memcomp_pc_history[i].uid == uid)
++			return &memcomp_pc_history[i];
++	return NULL;
++}
++
++static void memcomp_pc_history_record(int uid, u64 serial, unsigned long reclaimed,
++				      unsigned long refault_mark,
++				      unsigned long now)
++{
++	struct memcomp_pc_history *entry;
++	unsigned long nr_pages = MEMCOMP_PC_REQUEST_BYTES >> PAGE_SHIFT;
++	int i;
++
++	entry = memcomp_pc_history_find(uid);
++	if (!entry) {
++		entry = &memcomp_pc_history[0];
++		for (i = 0; i < MEMCOMP_PC_COOLDOWN_SLOTS; i++) {
++			if (!memcomp_pc_history[i].uid) {
++				entry = &memcomp_pc_history[i];
++				break;
++			}
++			if (time_before(memcomp_pc_history[i].cooldown_until,
++					entry->cooldown_until))
++				entry = &memcomp_pc_history[i];
++		}
++	}
++	entry->uid = uid;
++	entry->css_serial = serial;
++	entry->refault_mark = refault_mark;
++	entry->reclaimed_pages = reclaimed;
++	entry->cooldown_until = now +
++		(reclaimed >= nr_pages / 4 ? MEMCOMP_PC_COOLDOWN_GOOD :
++					     MEMCOMP_PC_COOLDOWN_SLOW);
++}
++
++static bool memcomp_pc_uid_cooling(int uid, unsigned long now,
++				   struct mem_cgroup *memcg)
++{
++	struct memcomp_pc_history *entry = memcomp_pc_history_find(uid);
++	unsigned long refault;
++
++	if (!entry || entry->css_serial != memcg->css.serial_nr)
++		return false;
++	if (time_before(now, entry->cooldown_until)) {
++		atomic64_inc(&memcomp_pc_select_cooldown_rejects);
++		return true;
++	}
++	if (entry->reclaimed_pages) {
++		refault = memcg_page_state(memcg, WORKINGSET_REFAULT_ANON);
++		if (refault >= entry->refault_mark &&
++		    refault - entry->refault_mark >
++			    entry->reclaimed_pages / 2) {
++			entry->cooldown_until = now + MEMCOMP_PC_COOLDOWN_SLOW;
++			entry->refault_mark = refault;
++			entry->reclaimed_pages = 0;
++			atomic64_inc(&memcomp_pc_select_refault_rejects);
++			return true;
++		}
++	}
++	entry->uid = 0;
++	return false;
++}
++
++static struct mem_cgroup *memcomp_pc_select(unsigned long now,
++					     int *selected_uid)
+ {
+ 	struct mem_cgroup *memcg = NULL, *best = NULL;
+ 	unsigned int scanned = 0;
+ 	unsigned long best_cold = 0;
+-
++	int uid;
++
++	*selected_uid = 0;
+ 	atomic64_inc(&memcomp_pc_selection_attempts);
+-	if (!cgroup_subsys_on_dfl(memory_cgrp_subsys))
++	if (!cgroup_subsys_on_dfl(memory_cgrp_subsys)) {
++		atomic64_inc(&memcomp_pc_select_mode_rejects);
+ 		return NULL;
++	}
+ 	mem_cgroup_flush_stats_ratelimited();
+ 	while ((memcg = mem_cgroup_iter(NULL, memcg, NULL))) {
+ 		unsigned long cold, anon;
+ 
+-		if (!mem_cgroup_online(memcg) || !memcomp_pc_uid_group(memcg))
++		if (!mem_cgroup_online(memcg) ||
++		    !memcomp_pc_uid_group(memcg, &uid))
+ 			continue;
+ 		if (++scanned > MEMCOMP_PC_SCAN_LIMIT) {
+ 			atomic64_inc(&memcomp_pc_scan_truncated);
+@@ -5809,16 +6222,83 @@
+ 		}
+ 		anon = memcg_page_state(memcg, NR_ANON_MAPPED);
+ 		cold = memcg_page_state(memcg, NR_INACTIVE_ANON);
+-		if (anon < MEMCOMP_PC_MIN_ANON || cold < anon / 2 ||
+-		    cold <= best_cold || !memcomp_pc_background(memcg) ||
+-		    !mem_cgroup_tryget(memcg))
++		if (anon < MEMCOMP_PC_MIN_ANON) {
++			atomic64_inc(&memcomp_pc_select_anon_rejects);
+ 			continue;
++		}
++		if (cold < anon / 2) {
++			atomic64_inc(&memcomp_pc_select_cold_rejects);
++			continue;
++		}
++		if (cold <= best_cold) {
++			atomic64_inc(&memcomp_pc_select_rank_rejects);
++			continue;
++		}
++		if (memcomp_pc_uid_cooling(uid, now, memcg))
++			continue;
++		if (!memcomp_pc_background(memcg, false)) {
++			atomic64_inc(&memcomp_pc_select_protected_rejects);
++			continue;
++		}
++		if (!mem_cgroup_tryget(memcg)) {
++			atomic64_inc(&memcomp_pc_select_tryget_rejects);
++			continue;
++		}
+ 		if (best)
+ 			mem_cgroup_put(best);
+ 		best = memcg;
+ 		best_cold = cold;
+-	}
++		*selected_uid = uid;
++	}
++	if (best)
++		atomic64_inc(&memcomp_pc_selected);
+ 	return best;
++}
++
++/* Fixed window charged on submission. VM scan granularity can overshoot. */
++static bool memcomp_pc_budget_full(const struct memcomp_proactive *pc)
++{
++	return pc->window_actions >= MEMCOMP_PC_MAX_ACTIONS ||
++	       pc->window_reclaimed_pages >
++		((MEMCOMP_PC_WINDOW_BYTES - MEMCOMP_PC_REQUEST_BYTES) >> PAGE_SHIFT) ||
++	       pc->window_requested_pages >
++		((MEMCOMP_PC_WINDOW_BYTES - MEMCOMP_PC_REQUEST_BYTES) >> PAGE_SHIFT);
++}
++
++static unsigned long memcomp_pc_auto_reclaim(struct mem_cgroup *memcg,
++					    int uid, u64 generation)
++{
++	unsigned long target = MEMCOMP_PC_REQUEST_BYTES >> PAGE_SHIFT;
++	unsigned long reclaimed = 0, submitted = 0;
++
++	/* Never keep the controller mutex over vmscan. Recheck after each
++	 * bounded request, including applications promoted while we slept.
++	 */
++	while (submitted < target && reclaimed < target) {
++		unsigned long step = min(MEMCOMP_PC_STEP_PAGES, target - reclaimed);
++		unsigned long progress;
++		bool valid;
++		int current_uid;
++
++		mutex_lock(&memcomp_pc_lock);
++		valid = memcomp_pc.enabled && memcomp_pc.generation == generation;
++		mutex_unlock(&memcomp_pc_lock);
++		if (!valid || !memcomp_available() || memcomp_pc_above_high() ||
++		    !mem_cgroup_online(memcg) || !memcomp_pc_uid_group(memcg, &current_uid) ||
++		    current_uid != uid || !memcomp_pc_background(memcg, true)) {
++			atomic64_inc(&memcomp_pc_select_recheck_rejects);
++			break;
++		}
++		step = min(step, target - submitted);
++		progress = try_to_free_mem_cgroup_pages(memcg, step, GFP_KERNEL,
++						       MEMCG_RECLAIM_PROACTIVE);
++		if (!progress)
++			break;
++		submitted += step;
++		reclaimed += progress;
++		cond_resched();
++	}
++	return reclaimed;
+ }
+ 
+ static void memcomp_proactive_work(struct work_struct *work)
+@@ -5829,7 +6309,10 @@
+ 	unsigned long reclaimed;
+ 	unsigned long now;
+ 	unsigned long retry_delay = 0;
++	unsigned long refault_before = 0;
+ 	bool reschedule = false, automatic;
++	u64 generation, serial = 0;
++	int selected_uid = 0;
+ 	u64 cpu_start = task_sched_runtime(current);
+ 
+ 	atomic64_inc(&memcomp_pc_work_runs);
+@@ -5846,6 +6329,9 @@
+ 		drop = memcomp_pc.target;
+ 		memcomp_pc.target = NULL;
+ 		memcomp_pc.target_pid = 0;
++		memcomp_pc.force = false;
++		WRITE_ONCE(memcomp_pc.next_action, 0);
++		memcomp_pc.wait_reason = MEMCOMP_PC_WAIT_NONE;
+ 		memcomp_pc.armed = true;
+ 		memcomp_pc.state = MEMCOMP_PC_SLEEPING;
+ 		goto out;
+@@ -5853,11 +6339,13 @@
+ 	if (!memcomp_pc.force) {
+ 		long available = si_mem_available();
+ 		unsigned long total = totalram_pages();
+-		unsigned long available_pct = available > 0 && total ?
+-			(u64)available * 100 / total : 0;
+-		bool below_low = memcomp_pc_below_low();
+-
+-		if (memcomp_pc_above_high()) {
++		unsigned long available_pct;
++		bool below_low;
++		bool recent = memcomp_pc.pressure_until &&
++			time_before(jiffies, memcomp_pc.pressure_until);
++
++		if (!memcomp_pc_watermarks(available, total, automatic,
++					   &below_low, &available_pct)) {
+ 			memcomp_pc.psi_active = false;
+ 			atomic64_inc(&memcomp_pc_skipped_high);
+ 			memcomp_pc.state = MEMCOMP_PC_SLEEPING;
+@@ -5871,10 +6359,15 @@
+ 			goto out;
+ 		}
+ 		if (!memcomp_pc_pressure_allowed(below_low, available_pct)) {
++			if (automatic && (!memcomp_pc.next_action ||
++			    time_after_eq(jiffies, memcomp_pc.next_action))) {
++				WRITE_ONCE(memcomp_pc.next_action, jiffies + MEMCOMP_PC_POLL_INTERVAL);
++				memcomp_pc.wait_reason = MEMCOMP_PC_WAIT_CANDIDATE;
++			}
+ 			memcomp_pc.state = MEMCOMP_PC_SLEEPING;
+ 			goto out;
+ 		}
+-		if (!below_low) {
++		if (!below_low && !(automatic && recent && memcomp_pc.psi_active)) {
+ 			memcomp_pc.state = MEMCOMP_PC_SLEEPING;
+ 			if (memcomp_pc.pressure_until &&
+ 			    time_before(jiffies, memcomp_pc.pressure_until)) {
+@@ -5888,9 +6381,25 @@
+ 	}
+ 
+ 	now = jiffies;
+-	if (memcomp_pc.next_action &&
+-	    time_before(now, memcomp_pc.next_action)) {
++	if (READ_ONCE(memcomp_pc.next_action) &&
++	    time_before(now, READ_ONCE(memcomp_pc.next_action))) {
+ 		atomic64_inc(&memcomp_pc_skipped_cooldown);
++		switch (memcomp_pc.wait_reason) {
++		case MEMCOMP_PC_WAIT_SUCCESS:
++			atomic64_inc(&memcomp_pc_skipped_success_wait);
++			break;
++		case MEMCOMP_PC_WAIT_CANDIDATE:
++			atomic64_inc(&memcomp_pc_skipped_retry_wait);
++			break;
++		case MEMCOMP_PC_WAIT_BACKOFF:
++			atomic64_inc(&memcomp_pc_skipped_backoff_wait);
++			break;
++		case MEMCOMP_PC_WAIT_WINDOW:
++			atomic64_inc(&memcomp_pc_skipped_window_wait);
++			break;
++		default:
++			break;
++		}
+ 		memcomp_pc.state = MEMCOMP_PC_COOLDOWN;
+ 		goto out;
+ 	}
+@@ -5901,21 +6410,21 @@
+ 		memcomp_pc.window_requested_pages = 0;
+ 		memcomp_pc.window_reclaimed_pages = 0;
+ 	}
+-	if (memcomp_pc.window_actions >= MEMCOMP_PC_MAX_ACTIONS ||
+-	    memcomp_pc.window_reclaimed_pages >=
+-		    (MEMCOMP_PC_WINDOW_BYTES >> PAGE_SHIFT)) {
++	if (memcomp_pc_budget_full(&memcomp_pc)) {
+ 		atomic64_inc(&memcomp_pc_skipped_budget);
+-		memcomp_pc.next_action = memcomp_pc.window_start +
+-			MEMCOMP_PC_WINDOW;
++		WRITE_ONCE(memcomp_pc.next_action,
++			   memcomp_pc.window_start + MEMCOMP_PC_WINDOW);
++		memcomp_pc.wait_reason = MEMCOMP_PC_WAIT_WINDOW;
+ 		memcomp_pc.state = MEMCOMP_PC_COOLDOWN;
+ 		goto out;
+ 	}
+ 
+ 	if (automatic) {
+-		memcg = memcomp_pc_select();
++		memcg = memcomp_pc_select(now, &selected_uid);
+ 		if (!memcg)
+ 			goto no_candidate;
+-		if (!mem_cgroup_online(memcg) || !memcomp_pc_background(memcg)) {
++		if (!mem_cgroup_online(memcg) || !mutex_trylock(&memcomp_maintenance_lock)) {
++			atomic64_inc(&memcomp_pc_select_recheck_rejects);
+ 			mem_cgroup_put(memcg);
+ 			goto no_candidate;
+ 		}
+@@ -5927,6 +6436,9 @@
+ 		drop = memcomp_pc.target;
+ 		memcomp_pc.target = NULL;
+ 		memcomp_pc.target_pid = 0;
++		memcomp_pc.force = false;
++		WRITE_ONCE(memcomp_pc.next_action, 0);
++		memcomp_pc.wait_reason = MEMCOMP_PC_WAIT_NONE;
+ 		memcomp_pc.armed = true;
+ 		memcomp_pc.state = MEMCOMP_PC_SLEEPING;
+ 		goto out;
+@@ -5938,34 +6450,65 @@
+ 	memcomp_pc.window_requested_pages += nr_pages;
+ 	atomic64_inc(&memcomp_pc_requests);
+ 	atomic64_add(nr_pages, &memcomp_pc_requested_pages);
++	if (automatic) {
++		serial = memcg->css.serial_nr;
++		refault_before = memcg_page_state(memcg, WORKINGSET_REFAULT_ANON);
++	}
++	generation = memcomp_pc.generation;
+ 	mutex_unlock(&memcomp_pc_lock);
+ 
+-	reclaimed = try_to_free_mem_cgroup_pages(memcg, nr_pages, GFP_KERNEL,
+-			MEMCG_RECLAIM_PROACTIVE |
+-			(automatic ? 0 : MEMCG_RECLAIM_MAY_SWAP));
++	if (automatic) {
++		reclaimed = memcomp_pc_auto_reclaim(memcg, selected_uid, generation);
++		mutex_unlock(&memcomp_maintenance_lock);
++	} else {
++		reclaimed = try_to_free_mem_cgroup_pages(memcg, nr_pages, GFP_KERNEL,
++			MEMCG_RECLAIM_PROACTIVE | MEMCG_RECLAIM_MAY_SWAP);
++	}
+ 	mem_cgroup_put(memcg);
+ 
+ 	mutex_lock(&memcomp_pc_lock);
+ 	memcomp_pc.window_reclaimed_pages += reclaimed;
++	/* Account completed work even if a control write changed generation. */
++	if (automatic && (reclaimed || memcomp_pc.generation == generation))
++		memcomp_pc_history_record(selected_uid, serial, reclaimed,
++					  refault_before, jiffies);
+ 	atomic64_add(reclaimed, &memcomp_pc_reclaimed_pages);
+ 	if (!memcomp_pc.enabled) {
+ 		memcomp_pc.state = MEMCOMP_PC_DISABLED;
++	} else if (memcomp_pc.generation != generation) {
++		/* A newer target, force or enable request owns the next state. */
++		goto out;
++	} else if (automatic) {
++		WRITE_ONCE(memcomp_pc.next_action,
++			   jiffies + MEMCOMP_PC_AUTO_INTERVAL);
++		if (reclaimed) {
++			memcomp_pc.wait_reason = MEMCOMP_PC_WAIT_SUCCESS;
++			memcomp_pc.state = MEMCOMP_PC_ARMED;
++		} else {
++			atomic64_inc(&memcomp_pc_failures);
++			memcomp_pc.wait_reason = MEMCOMP_PC_WAIT_CANDIDATE;
++			memcomp_pc.state = MEMCOMP_PC_SLEEPING;
++		}
+ 	} else if (reclaimed) {
+-		memcomp_pc.next_action = jiffies + (automatic ?
+-			MEMCOMP_PC_AUTO_INTERVAL : MEMCOMP_PC_RETRY_DELAY);
++		WRITE_ONCE(memcomp_pc.next_action,
++			   jiffies + MEMCOMP_PC_RETRY_DELAY);
++		memcomp_pc.wait_reason = MEMCOMP_PC_WAIT_SUCCESS;
+ 		memcomp_pc.state = MEMCOMP_PC_ARMED;
+-		reschedule = !automatic && !memcomp_pc_above_high();
++		reschedule = !memcomp_pc_above_high();
+ 		retry_delay = MEMCOMP_PC_RETRY_DELAY;
+ 	} else {
+ 		atomic64_inc(&memcomp_pc_failures);
+-		memcomp_pc.next_action = jiffies + MEMCOMP_PC_BACKOFF_DELAY;
++		WRITE_ONCE(memcomp_pc.next_action,
++			   jiffies + MEMCOMP_PC_BACKOFF_DELAY);
++		memcomp_pc.wait_reason = MEMCOMP_PC_WAIT_BACKOFF;
+ 		memcomp_pc.state = MEMCOMP_PC_BACKOFF;
+ 	}
+ 
+ 	goto out;
+ 
+ no_candidate:
+-	memcomp_pc.next_action = jiffies + MEMCOMP_PC_RETRY_DELAY;
++	WRITE_ONCE(memcomp_pc.next_action, jiffies + MEMCOMP_PC_POLL_INTERVAL);
++	memcomp_pc.wait_reason = MEMCOMP_PC_WAIT_CANDIDATE;
+ 	memcomp_pc.state = MEMCOMP_PC_SLEEPING;
+ out:
+ 	if (memcomp_pc.enabled && !reschedule) {
+@@ -5982,10 +6525,23 @@
+ 
+ void memcomp_proactive_notify(void)
+ {
++	unsigned long next_action;
++
+ 	if (!READ_ONCE(memcomp_pc.armed) || !memcomp_is_enabled())
+ 		return;
++	/* Count the first deferred wake per pending event, not every caller. */
+ 	if (atomic_xchg(&memcomp_pc_pressure_event, 1))
+ 		return;
++	/*
++	 * The worker already has a delayed retry queued.  Coalesce pressure
++	 * notifications that arrive before next_action instead of waking the
++	 * worker immediately just to count another skipped cooldown.
++	 */
++	next_action = READ_ONCE(memcomp_pc.next_action);
++	if (next_action && time_before(jiffies, next_action)) {
++		atomic64_inc(&memcomp_pc_notifications_coalesced);
++		return;
++	}
+ 	mod_delayed_work(system_wq, &memcomp_pc_work, 0);
+ }
+ 
+@@ -6004,15 +6560,19 @@
+ 	if (kstrtobool(buf, &enabled))
+ 		return -EINVAL;
+ 
++	mutex_lock(&memcomp_pc_ctrl_lock);
+ 	mutex_lock(&memcomp_pc_lock);
+ 	if (enabled && memcomp_pc.owner != MEMCOMP_PC_OWNER_KERNEL) {
+ 		mutex_unlock(&memcomp_pc_lock);
++		mutex_unlock(&memcomp_pc_ctrl_lock);
+ 		return -EPERM;
+ 	}
+ 	memcomp_pc.enabled = enabled;
++	memcomp_pc.generation++;
+ 	memcomp_pc.force = false;
+ 	memcomp_pc.psi_active = false;
+-	memcomp_pc.next_action = 0;
++	WRITE_ONCE(memcomp_pc.next_action, 0);
++	memcomp_pc.wait_reason = MEMCOMP_PC_WAIT_NONE;
+ 	memcomp_pc.pressure_until = 0;
+ 	atomic_set(&memcomp_pc_pressure_event, 0);
+ 	memcomp_pc.armed = enabled;
+@@ -6027,6 +6587,7 @@
+ 	} else {
+ 		cancel_delayed_work_sync(&memcomp_pc_work);
+ 	}
++	mutex_unlock(&memcomp_pc_ctrl_lock);
+ 	return count;
+ }
+ 
+@@ -6056,23 +6617,28 @@
+ 	else
+ 		return -EINVAL;
+ 
++	mutex_lock(&memcomp_pc_ctrl_lock);
+ 	mutex_lock(&memcomp_pc_lock);
+ 	if (requested == memcomp_pc.owner)
+ 		goto out;
+ 	if (memcomp_pc.owner != MEMCOMP_PC_OWNER_NONE &&
+ 	    requested != MEMCOMP_PC_OWNER_NONE) {
+ 		mutex_unlock(&memcomp_pc_lock);
++		mutex_unlock(&memcomp_pc_ctrl_lock);
+ 		return -EBUSY;
+ 	}
+ 	if (requested == MEMCOMP_PC_OWNER_NONE &&
+ 	    (memcomp_pc.enabled || memcomp_pc.target)) {
+ 		mutex_unlock(&memcomp_pc_lock);
++		mutex_unlock(&memcomp_pc_ctrl_lock);
+ 		return -EBUSY;
+ 	}
+ 	memcomp_pc.owner = requested;
++	memcomp_pc.generation++;
+ 	memcomp_pc.psi_active = false;
+ out:
+ 	mutex_unlock(&memcomp_pc_lock);
++	mutex_unlock(&memcomp_pc_ctrl_lock);
+ 	return count;
+ }
+ 
+@@ -6130,17 +6696,21 @@
+ 		}
+ 	}
+ 
++	mutex_lock(&memcomp_pc_ctrl_lock);
+ 	mutex_lock(&memcomp_pc_lock);
+ 	if (pid && memcomp_pc.owner != MEMCOMP_PC_OWNER_KERNEL) {
+ 		mutex_unlock(&memcomp_pc_lock);
++		mutex_unlock(&memcomp_pc_ctrl_lock);
+ 		mem_cgroup_put(memcg);
+ 		return -EPERM;
+ 	}
+ 	old = memcomp_pc.target;
+ 	memcomp_pc.target = memcg;
+ 	memcomp_pc.target_pid = pid;
++	memcomp_pc.generation++;
+ 	memcomp_pc.force = false;
+-	memcomp_pc.next_action = 0;
++	WRITE_ONCE(memcomp_pc.next_action, 0);
++	memcomp_pc.wait_reason = MEMCOMP_PC_WAIT_NONE;
+ 	memcomp_pc.pressure_until = 0;
+ 	atomic_set(&memcomp_pc_pressure_event, 0);
+ 	memcomp_pc.armed = memcomp_pc.enabled;
+@@ -6152,6 +6722,7 @@
+ 		mem_cgroup_put(old);
+ 	if (READ_ONCE(memcomp_pc.armed))
+ 		mod_delayed_work(system_wq, &memcomp_pc_work, 0);
++	mutex_unlock(&memcomp_pc_ctrl_lock);
+ 	return count;
+ }
+ 
+@@ -6164,21 +6735,27 @@
+ 	if (kstrtobool(buf, &kick))
+ 		return -EINVAL;
+ 	if (kick) {
++		mutex_lock(&memcomp_pc_ctrl_lock);
+ 		mutex_lock(&memcomp_pc_lock);
+ 		if (memcomp_pc.owner != MEMCOMP_PC_OWNER_KERNEL) {
+ 			mutex_unlock(&memcomp_pc_lock);
++			mutex_unlock(&memcomp_pc_ctrl_lock);
+ 			return -EPERM;
+ 		}
+ 		if (!memcomp_pc.enabled || !memcomp_pc.target) {
+ 			mutex_unlock(&memcomp_pc_lock);
++			mutex_unlock(&memcomp_pc_ctrl_lock);
+ 			return -EINVAL;
+ 		}
+ 		memcomp_pc.armed = true;
+ 		memcomp_pc.force = true;
+-		memcomp_pc.next_action = 0;
++		WRITE_ONCE(memcomp_pc.next_action, 0);
++		memcomp_pc.wait_reason = MEMCOMP_PC_WAIT_NONE;
++		memcomp_pc.generation++;
+ 		memcomp_pc.state = MEMCOMP_PC_ARMED;
+ 		mutex_unlock(&memcomp_pc_lock);
+ 		mod_delayed_work(system_wq, &memcomp_pc_work, 0);
++		mutex_unlock(&memcomp_pc_ctrl_lock);
+ 	}
+ 	return count;
+ }
+@@ -6204,8 +6781,37 @@
+ 		"skipped_high %llu\n"
+ 		"skipped_budget %llu\n"
+ 		"skipped_cooldown %llu\n"
++		"skipped_success_wait %llu\n"
++		"skipped_retry_wait %llu\n"
++		"skipped_backoff_wait %llu\n"
++		"skipped_window_wait %llu\n"
++		"notifications_coalesced %llu\n"
+ 		"work_runs %llu\n"
+ 		"selection_attempts %llu\n"
++		"select_mode_rejects %llu\n"
++		"select_anon_rejects %llu\n"
++		"select_cold_rejects %llu\n"
++		"select_rank_rejects %llu\n"
++		"select_protected_rejects %llu\n"
++		"select_cooldown_rejects %llu\n"
++		"select_refault_rejects %llu\n"
++		"select_tryget_rejects %llu\n"
++		"select_recheck_rejects %llu\n"
++		"select_guard_min %llu\n"
++		"select_guard_low %llu\n"
++		"select_guard_high %llu\n"
++		"select_guard_adj %llu\n"
++		"select_guard_empty %llu\n"
++		"select_guard_group_limit %llu\n"
++		"select_guard_task_limit %llu\n"
++		"recheck_guard_min %llu\n"
++		"recheck_guard_low %llu\n"
++		"recheck_guard_high %llu\n"
++		"recheck_guard_adj %llu\n"
++		"recheck_guard_empty %llu\n"
++		"recheck_guard_group_limit %llu\n"
++		"recheck_guard_task_limit %llu\n"
++		"select_candidates %llu\n"
+ 		"scan_truncated %llu\n"
+ 		"worker_cpu_ns %llu\n"
+ 		"psi_cpu_some10 %llu\n"
+@@ -6221,8 +6827,37 @@
+ 		(u64)atomic64_read(&memcomp_pc_skipped_high),
+ 		(u64)atomic64_read(&memcomp_pc_skipped_budget),
+ 		(u64)atomic64_read(&memcomp_pc_skipped_cooldown),
++		(u64)atomic64_read(&memcomp_pc_skipped_success_wait),
++		(u64)atomic64_read(&memcomp_pc_skipped_retry_wait),
++		(u64)atomic64_read(&memcomp_pc_skipped_backoff_wait),
++		(u64)atomic64_read(&memcomp_pc_skipped_window_wait),
++		(u64)atomic64_read(&memcomp_pc_notifications_coalesced),
+ 		(u64)atomic64_read(&memcomp_pc_work_runs),
+ 		(u64)atomic64_read(&memcomp_pc_selection_attempts),
++		(u64)atomic64_read(&memcomp_pc_select_mode_rejects),
++		(u64)atomic64_read(&memcomp_pc_select_anon_rejects),
++		(u64)atomic64_read(&memcomp_pc_select_cold_rejects),
++		(u64)atomic64_read(&memcomp_pc_select_rank_rejects),
++		(u64)atomic64_read(&memcomp_pc_select_protected_rejects),
++		(u64)atomic64_read(&memcomp_pc_select_cooldown_rejects),
++		(u64)atomic64_read(&memcomp_pc_select_refault_rejects),
++		(u64)atomic64_read(&memcomp_pc_select_tryget_rejects),
++		(u64)atomic64_read(&memcomp_pc_select_recheck_rejects),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[0][PC_MIN]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[0][PC_LOW]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[0][PC_HIGH]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[0][PC_ADJ]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[0][PC_EMPTY]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[0][PC_GROUP_LIMIT]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[0][PC_TASK_LIMIT]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[1][PC_MIN]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[1][PC_LOW]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[1][PC_HIGH]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[1][PC_ADJ]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[1][PC_EMPTY]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[1][PC_GROUP_LIMIT]),
++		(u64)atomic64_read(&memcomp_pc_guard_stats[1][PC_TASK_LIMIT]),
++		(u64)atomic64_read(&memcomp_pc_selected),
+ 		(u64)atomic64_read(&memcomp_pc_scan_truncated),
+ 		(u64)atomic64_read(&memcomp_pc_worker_ns),
+ 		(u64)atomic64_read(&memcomp_pc_psi_cpu),
+@@ -6415,7 +7050,8 @@
+ 			  "lease_get_max_ns %llu\n"
+ 			  "lease_put_calls %llu\n"
+ 			  "lease_put_ns %llu\n"
+-			  "lease_put_max_ns %llu\n",
++			  "lease_put_max_ns %llu\n"
++			  "lease_timing_enabled %u\n",
+ 			  memcomp_is_enabled(),
+ 			  READ_ONCE(memcomp_nr_comp_ctxs),
+ 			  READ_ONCE(memcomp_nr_reserved_comp_ctxs),
+@@ -6493,7 +7129,8 @@
+ 			  (u64)atomic64_read(&memcomp_lease_get_max_ns),
+ 			  (u64)atomic64_read(&memcomp_lease_put_calls),
+ 			  (u64)atomic64_read(&memcomp_lease_put_ns),
+-			  (u64)atomic64_read(&memcomp_lease_put_max_ns));
++			  (u64)atomic64_read(&memcomp_lease_put_max_ns),
++			  (unsigned int)memcomp_lease_timing);
+ }
+ 
+ static ssize_t events_show(struct kobject *kobj,
+@@ -6892,6 +7529,8 @@
+ #endif
+ 
+ static struct kobj_attribute stat_attr = __ATTR_RO(stat);
++static struct kobj_attribute pool_compact_stats_attr =
++	__ATTR_RO(pool_compact_stats);
+ static struct kobj_attribute compressor_attr = __ATTR_RO(compressor);
+ static struct kobj_attribute boot_compressor_attr = __ATTR_RW(boot_compressor);
+ static struct kobj_attribute async_enabled_attr = __ATTR_RW(async_enabled);
+@@ -6928,6 +7567,7 @@
+ 
+ static struct attribute *memcomp_attrs[] = {
+ 	&stat_attr.attr,
++	&pool_compact_stats_attr.attr,
+ 	&compressor_attr.attr,
+ 	&boot_compressor_attr.attr,
+ 	&async_enabled_attr.attr,
+@@ -6968,3 +7608,9 @@
+ }
+ subsys_initcall(memcomp_sysfs_init);
+ #endif
++
++#ifdef CONFIG_MEMCOMP_KUNIT_LIFECYCLE_ONLY
++#include "memcomp/tests/lifecycle_suite.h"
++#else
++#include "memcomp/tests/suite.h"
++#endif
+diff --git a/mm/memcomp/api.h b/mm/memcomp/api.h
+--- a/mm/memcomp/api.h
++++ b/mm/memcomp/api.h
+@@ -144,7 +144,7 @@
+ 
+ void memcomp_migrate_folio_rollback(struct folio *dst, struct folio *src)
+ {
+-	mc16_migrate_folio_rollback(dst, src);
++	WARN_ON_ONCE(mc16_migrate_folio_rollback(dst, src));
+ }
+ 
+ vm_fault_t memcomp_load(struct vm_fault *vmf, bool *locked)
+diff --git a/mm/memcomp/compat_6_1.h b/mm/memcomp/compat_6_1.h
+--- a/mm/memcomp/compat_6_1.h
++++ b/mm/memcomp/compat_6_1.h
+@@ -4,13 +4,13 @@
+ 
+ /*
+  * memcomp is written against Linux 6.12.  This header maps the 6.11/6.12
+- * helpers it uses onto the ACK android14-6.1.157 GKI tree.
++ * helpers it uses onto Linux 6.1.157 (OPPO SM8650 vendor tree).
+  *
+  * Scope: single pages and PMD-sized THP only.  6.1 has no multi-size THP,
+  * so the mTHP batching helpers are deliberately absent.
+  */
+ 
+-#include "../internal.h"
++#include "internal.h"
+ 
+ #ifndef PMD_ORDER
+ #define PMD_ORDER	(PMD_SHIFT - PAGE_SHIFT)
+@@ -115,6 +115,10 @@
+ {
+ }
+ 
++static inline void mc16_deferred_split_folio_remapped(struct folio *folio)
++{
++}
++
+ /* 6.12 vmf_anon_prepare(): 6.1 keeps this static in mm/memory.c. */
+ static inline vm_fault_t mc16_vmf_anon_prepare(struct vm_fault *vmf)
+ {
+diff --git a/mm/memcomp/fault.h b/mm/memcomp/fault.h
+--- a/mm/memcomp/fault.h
++++ b/mm/memcomp/fault.h
+@@ -121,6 +121,18 @@
+ 	start_addr = vmf->address;
+ 	id_start = id;
+ fallback_alloc:
++	/*
++	 * A single-page lookup already pins its slot. Check publication
++	 * before allocation can enter direct reclaim. mc16_load_page()
++	 * still checks the payload under the token lock before reading it.
++	 */
++	if (nr_pages == 1) {
++		err = mc16_user_check_shadows(refs, 1, &shadow);
++		if (err) {
++			ret = err == -EAGAIN ? 0 : memcomp_fault_sigbus_or_retry(vmf);
++			goto out_put;
++		}
++	}
+ 	alloc_gfp = memcomp_fault_alloc_gfp(vma, nr_pages);
+ #ifdef CONFIG_MEMCOMP_KUNIT_TEST
+ 	if (READ_ONCE(mc16_fault_probe.task) == current) {
+@@ -210,11 +222,11 @@
+ 				*locked = false;
+ 			goto fallback_single;
+ 		}
+-	}
+-	err = mc16_user_check_shadows(refs, nr_pages, &shadow);
+-	if (err) {
+-		ret = err == -EAGAIN ? 0 : VM_FAULT_SIGBUS;
+-		goto out_put;
++		err = mc16_user_check_shadows(refs, nr_pages, &shadow);
++		if (err) {
++			ret = err == -EAGAIN ? 0 : memcomp_fault_sigbus_or_retry(vmf);
++			goto out_put;
++		}
+ 	}
+ 	mc16_user_read_start(&scope, shadow &&
+ 			     workingset_memcomp_hot(folio, (void *)shadow));
+@@ -306,6 +318,9 @@
+ 	memcomp_pte_unmap_unlock(vmf->pte, vmf->ptl);
+ 	vmf->pte = NULL;
+ out_put:
++	/* Pin the original token until the error PTE has been revalidated. */
++	if (ret == VM_FAULT_OOM)
++		ret = memcomp_fault_error_or_retry(vmf, ret);
+ 	for (i = 0; i < max_pages; i++) {
+ 		if (refs[i].slot)
+ 			mc16_ref_put(&refs[i]);
+diff --git a/mm/memcomp/folio.h b/mm/memcomp/folio.h
+--- a/mm/memcomp/folio.h
++++ b/mm/memcomp/folio.h
+@@ -347,6 +347,8 @@
+ 
+ 	rmap_walk(folio, &rwc);
+ 	if (!count_only) {
++		if (folio_test_large(folio))
++			mc16_deferred_split_folio_remapped(folio);
+ 		memcomp_debug_elapsed(start, &memcomp_restore_ns, &memcomp_restore_max_ns);
+ 	}
+ 	return walk.found;
+@@ -374,8 +376,9 @@
+ 		hash = memcomp_folio_hash(folio);
+ 	if (anon_vma) {
+ 		for (walks = 0; walks < MC16_FOLIO_RESTORE_WALKS; walks++) {
++			/* No escaped token remains for a diagnostic walk to find. */
+ 			if (!mc16_folio_pending_refs(folio, &head, nr))
+-				break;
++				goto detach;
+ 			if (!walks) {
+ 				memcomp_debug_inc(&memcomp_restore_spans);
+ 			} else {
+@@ -390,6 +393,7 @@
+ 				  &memcomp_restore_missed_pages);
+ #endif
+ 	}
++detach:
+ 	mc16_folio_detach(folio, &head, nr);
+ 	if (incompressible) {
+ 		folio_set_incompressible(folio, hash);
+diff --git a/mm/memcomp/format.h b/mm/memcomp/format.h
+--- a/mm/memcomp/format.h
++++ b/mm/memcomp/format.h
+@@ -80,8 +80,6 @@
+ 
+ static_assert(PAGE_SHIFT >= 12 && PAGE_SHIFT <= 16);
+ static_assert(MAX_SWAPFILES_SHIFT == 5);
+-static_assert(SWP_MEMCOMP == MAX_SWAPFILES);
+-static_assert(SWP_SWAPIN_ERROR == (1 << MAX_SWAPFILES_SHIFT) - 1);
+ static_assert(sizeof(refcount_t) == 4);
+ static_assert(sizeof(void *) == 8);
+ 
+diff --git a/mm/memcomp/migrate.h b/mm/memcomp/migrate.h
+--- a/mm/memcomp/migrate.h
++++ b/mm/memcomp/migrate.h
+@@ -116,24 +116,46 @@
+ 	return ret;
+ }
+ 
++static inline bool
++mc16_migrate_owner_restore(struct memcomp_ref *ref, struct folio *from,
++			   struct folio *to)
++{
++	struct mc16_view view;
++	bool restored = false;
++
++	mutex_lock(memcomp_lock_of(ref->token));
++	if (mc16_view_locked(ref, &view) && view.record) {
++		if (view.member->owner_folio == to) {
++			restored = true;
++		} else if (view.member->owner_folio == from) {
++			view.member->owner_folio = to;
++			restored = true;
++		}
++	}
++	mutex_unlock(memcomp_lock_of(ref->token));
++	return restored;
++}
++
+ /*
+  * Core migration failed after a successful handoff. Prefetch all available
+  * guards, then restore owners in reverse order, skipping missing/nonmatching
+  * members. Clear only a reserved destination mark, including
+  * malformed ranges; an incompressible mark remains the core's responsibility.
+- * Invalid lock callers retain the mark so they can retry while correctly held.
++ * Invalid lock callers and failed owner restores retain the mark.  Return
++ * -EAGAIN when an owner still points at the destination.
+  */
+-static inline void
++static inline int
+ mc16_migrate_folio_rollback(struct folio *dst, struct folio *src)
+ {
+ 	struct memcomp_ref refs[MEMCOMP_MAX_COMPRESS_PAGES] = { };
+ 	unsigned int nr_pages = folio_nr_pages(src), i;
+ 	unsigned long token;
++	bool failed = false;
+ 
+ 	if (src == dst || !folio_test_locked(src) || !folio_test_locked(dst))
+-		return;
++		return 0;
+ 	if (!folio_memcomp_reserved(dst))
+-		return;
++		return 0;
+ 	token = swp_offset(memcomp_folio_swap(dst));
+ 	if (!token || !nr_pages || nr_pages > MEMCOMP_MAX_COMPRESS_PAGES ||
+ 	    token > U32_MAX - (nr_pages - 1))
+@@ -142,14 +164,19 @@
+ 		mc16_get(token + i, &refs[i]);
+ 	for (i = nr_pages; i; ) {
+ 		i--;
+-		if (refs[i].slot)
+-			mc16_migrate_move_owner(&refs[i], dst, src, nr_pages, i);
++		if (refs[i].slot &&
++		    !mc16_migrate_move_owner(&refs[i], dst, src, nr_pages, i) &&
++		    !mc16_migrate_owner_restore(&refs[i], dst, src))
++			failed = true;
+ 	}
+ 	for (i = 0; i < nr_pages; i++) {
+ 		if (refs[i].slot)
+ 			mc16_ref_put(&refs[i]);
+ 	}
++	if (failed)
++		return -EAGAIN;
+ clear:
+ 	memcomp_folio_swap(dst).val = 0;
++	return 0;
+ }
+ #endif /* _MM_MEMCOMP_MIGRATE_H */
+diff --git a/mm/memcomp/zero_load.h b/mm/memcomp/zero_load.h
+--- a/mm/memcomp/zero_load.h
++++ b/mm/memcomp/zero_load.h
+@@ -24,26 +24,28 @@
+ 	if (locked)
+ 		*locked = false;
+ 	ret = mc16_vmf_anon_prepare(vmf);
++	if (ret == VM_FAULT_OOM)
++		return memcomp_fault_error_or_retry(vmf, ret);
+ 	if (ret)
+ 		return ret;
+ #ifdef CONFIG_MEMCOMP_KUNIT_TEST
+ 	if (READ_ONCE(mc16_zero_fault_probe.task) == current &&
+ 	    mc16_zero_fault_probe.fail_alloc)
+-		return VM_FAULT_OOM;
++		return memcomp_fault_error_or_retry(vmf, VM_FAULT_OOM);
+ #endif
+ 	folio = mc16_vma_alloc_zeroed_movable_folio(vma, vmf->address);
+ 	if (!folio)
+-		return VM_FAULT_OOM;
++		return memcomp_fault_error_or_retry(vmf, VM_FAULT_OOM);
+ #ifdef CONFIG_MEMCOMP_KUNIT_TEST
+ 	if (READ_ONCE(mc16_zero_fault_probe.task) == current &&
+ 	    mc16_zero_fault_probe.fail_charge) {
+ 		folio_put(folio);
+-		return VM_FAULT_OOM;
++		return memcomp_fault_error_or_retry(vmf, VM_FAULT_OOM);
+ 	}
+ #endif
+ 	if (mem_cgroup_charge(folio, vma->vm_mm, GFP_HIGHUSER_MOVABLE)) {
+ 		folio_put(folio);
+-		return VM_FAULT_OOM;
++		return memcomp_fault_error_or_retry(vmf, VM_FAULT_OOM);
+ 	}
+ 	__folio_set_locked(folio);
+ 	__folio_set_swapbacked(folio);

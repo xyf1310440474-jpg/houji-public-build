@@ -71,12 +71,9 @@ houji-bore tweaks ${MODULE_VER:-?}
   tweaks freq game|normal      手动进/出游戏态（测试用）
   tweaks freq tl [game|restore]查看/手动写入/还原 target_loads 曲线（测试用）
   tweaks freq daemon           手动启动 freq 守护（一般不用）
-  tweaks memcomp status      查看 memcomp 压缩池状态与当前压缩器
-  tweaks memcomp set <lz4|zstd|lz4kd>  热切 memcomp 压缩器（失败回读校验）
-  tweaks memcomp tiered <0|1>    分层压缩（前台直接回收 LZ4 / 后台 ZSTD）
-  tweaks memcomp zstd_level <1-3> ZSTD 压缩等级
-  tweaks memcomp sddc            SDDC 已停用（保留占位，不再可切换）
-  tweaks memcomp zms <0|1>       ZMS 冷页写回开关
+  tweaks memcomp status      查看 memcomp 压缩池状态
+  tweaks memcomp proactive <0|1>  主动回收控制器（Pulse）开关
+  tweaks memcomp zms_swap <MB>    回写 swapfile 大小（0=不建）
   tweaks f2fs-gc              v1.3: 触发 f2fs 紧急 GC 30 秒后恢复（建议息屏时用）
   tweaks set <KEY> <VALUE>   改配置项（自动写入 config.conf）
   tweaks feature <名> <0|1>  单功能开关: susfs|bore|gpu|thermal|info|perf|memcomp|freq|targetloads（改配置并立即生效）
@@ -124,11 +121,7 @@ cmd_apply() {
     else
         echo "[6/8] ZRAM 算法（内核编译期决定，只读）：$(zram_current 2>/dev/null || echo 未知)"
     fi
-    if [ "$(cfg MEMCOMP_COMPRESSOR default)" != default ]; then
-        echo "[7/8] memcomp 压缩器 $(cfg MEMCOMP_COMPRESSOR default)"; memcomp_switch "$(cfg MEMCOMP_COMPRESSOR default)" || echo "  ! memcomp 切换失败，见 log"
-    else
-        echo "[7/8] memcomp 未接管（当前 $(memcomp_current 2>/dev/null || echo 内核默认)）"
-    fi
+    echo "[7/8] memcomp 主动回收（proactive）：$(memcomp_proactive_get 2>/dev/null || echo -)"
     memcomp_apply_conf
     if [ "$(cfg FREQ_PROFILE default)" != default ]; then
         echo "[8/8] CPU 内联调频 $(cfg FREQ_PROFILE default) 档守护"; daemon_start freq sh "$MODDIR/bin/tweaks" __daemon freq || echo "  ! freq 守护启动失败"
@@ -225,19 +218,18 @@ cmd_feature() {
             conf_set ENABLE_PERF 0
             echo "性能调优已关闭：$(perf_restore)" ;;
         memcomp:1)
-            # 兼容旧入口：档位即开关。当前是 default 才落 lz4，避免覆盖已选压缩器。
-            _mc=$(cfg MEMCOMP_COMPRESSOR default)
-            [ "$_mc" = default ] && _mc=lz4
-            if memcomp_switch "$_mc"; then
-                conf_set MEMCOMP_COMPRESSOR "$_mc"
-                echo "memcomp 已切到 $_mc"
+            if memcomp_proactive_set 1; then
+                conf_set MEMCOMP_PROACTIVE 1
+                echo "memcomp 主动回收已开启"
             else
-                echo "memcomp 切换失败（内核未启用或节点不可写），见 tweaks log perf"
+                conf_set MEMCOMP_PROACTIVE 1
+                echo "memcomp 主动回收节点不可写（当前内核可能未启用 PROACTIVE_CONTROLLER）"
                 return 1
             fi ;;
         memcomp:0)
-            conf_set MEMCOMP_COMPRESSOR default
-            echo "memcomp 已不接管（压缩器保持当前值）" ;;
+            memcomp_proactive_set 0 2>/dev/null || true
+            conf_set MEMCOMP_PROACTIVE 0
+            echo "memcomp 主动回收已关闭" ;;
         freq:1)
             # 兼容旧入口：档位即开关。当前是 default 才落到 balance，避免覆盖用户已选档。
             _fp=$(cfg FREQ_PROFILE default)
@@ -656,6 +648,225 @@ EOF
     printf '"thermal":{"temp":%s,"limit":%s,"ceiling":%s},' "$_j_temp" "$_j_tlimit" "$_j_ceil"
     printf '"freq":{"enable":%s,"profile":%s,"cpuset":%s,"target_loads":%s,"daemon":%s,"p7_max":%s},' \
         "$_j_freq" "$_j_freqprof" "$_j_freqcs" "$_j_ftl" "$_nd" "$_j_nmax7"
+    # memcomp 状态（available/algo/stat 摘要 + 压缩比 + 主动回收），供 WebUI 显示
+    _mcr=null
+    _mc_pro=null; _mc_pstate='""'
+    if memcomp_available 2>/dev/null; then
+        _j_mc_avail=1
+        _jq "$(memcomp_current 2>/dev/null)"; _j_mc_algo=$JV
+        _jq "$(memcomp_stat 2>/dev/null | tr '\n' ' ')"; _j_mc_stat=$JV
+        # stat 前两列 = 存下的原页字节 / 压缩后字节，和 zram orig/compr 同口径算整数比
+        _mcr=$(awk '{ printf "%d", ($2 > 0 ? $1 / $2 : 0); exit }' "$MC_ROOT/stat" 2>/dev/null)
+        is_num "$_mcr" || _mcr=null
+        _mv=""; _readf "$MC_ROOT/proactive_enabled"; _mv=$_RF; is_num "$_mv" && _mc_pro=$_mv
+        _mv=""; _readf "$MC_ROOT/proactive_state"; _mv=$_RF
+        [ -n "$_mv" ] && _jq "$_mv" && _mc_pstate=$JV
+    else
+        _j_mc_avail=0; _j_mc_algo='""'; _j_mc_stat='""'
+    fi
+    _mc_zswap=$(cfg MEMCOMP_ZMS_SWAP_MB 512); is_num "$_mc_zswap" || _mc_zswap=0
+    printf '"zram":{"ratio":%s,"algo":%s},"memcomp":{"available":%s,"algo":%s,"stat":%s,"ratio":%s,"proactive":%s,"pstate":%s,"zms_swap_mb":%s},' \
+        "$_j_zr" "$_j_zalgo" "$_j_mc_avail" "$_j_mc_algo" "$_j_mc_stat" "$_mcr" "$_mc_pro" "$_mc_pstate" "$_mc_zswap"
+    printf '"perf":{"ok":%s,"total":%s,"nodes":%s}}\n' "$_j_aok" "$_j_atot" "$_pnodes"
+}
+
+cmd_json() {
+    # 整份配置一次读进变量：原来这里 20 多次 cfg()，每次一个 sed 子进程，
+    # WebUI 每轮轮询都在为这些 fork 付账，页面自然卡。
+    conf_bulk
+
+    _gp=0; gpu_present && _gp=1
+
+    _lvj=""
+    if [ "$_gp" = 1 ]; then
+        # gpu_levels 结果在 _GLV（内存），不再落盘再读回来
+        gpu_levels 2>/dev/null
+        if [ -n "$_GLV" ]; then
+            while IFS= read -r _gl; do
+                [ -n "$_gl" ] || continue
+                _i=${_gl%% *}; _f=${_gl#* }
+                is_num "$_f" || continue
+                [ -n "$_lvj" ] && _lvj="$_lvj,"
+                _lvj="$_lvj{\"lv\":$_i,\"hz\":$_f,\"mhz\":$((_f / 1000000))}"
+            done <<EOF
+$_GLV
+EOF
+        fi
+    fi
+
+    thermal_temp_max 2>/dev/null; _t=$_TMAX; is_num "$_t" || _t=0
+
+    _zr=null
+    if [ -r "$SYS_ROOT/block/zram0/mm_stat" ]; then
+        # mm_stat 前两列 orig/compr 都是 10 位大数（>2^31），busybox ash 是 32 位算术，
+        # $(( orig / compr )) 会把 orig 溢出成负数、比值算成 0，UI 因 0 是 falsy 显示 "--"。
+        # awk 用 double 算，不受 32 位溢出影响；只取整数比值。
+        _zr=$(awk '{ printf "%d", ($2 > 0 ? $1 / $2 : 0); exit }' \
+              "$SYS_ROOT/block/zram0/mm_stat" 2>/dev/null)
+        is_num "$_zr" || _zr=null
+    fi
+
+    _sd=0; daemon_alive gpu && _sd=1
+    _st=0; daemon_alive thermal && _st=1
+    _sb=0; bore_available && _sb=1
+    _ss=0; susfs_find_bin && _ss=1
+
+    # GPU 节点：一次 read 一个文件，全是 shell 内建，不起进程
+    _min_p=""; _max_p=""; _cur=""; _fmin=""; _fmax=""
+    _gov=""; _busy=""; _idle=""
+    if [ "$_gp" = 1 ]; then
+        _readf "$K/min_pwrlevel";      _min_p=$_RF
+        _readf "$K/max_pwrlevel";      _max_p=$_RF
+        _readf "$K/devfreq/cur_freq";  _cur=$_RF
+        _readf "$K/devfreq/min_freq";  _fmin=$_RF
+        _readf "$K/devfreq/max_freq";  _fmax=$_RF
+        _readf "$K/devfreq/governor";  _gov=$_RF
+        _readf "$K/gpu_busy_percentage"; _busy=$_RF
+        _readf "$K/idle_timer";        _idle=$_RF
+        _busy=$(printf '%s' "$_busy" | tr -d ' %')
+    fi
+
+    _flv=""; _readf "$STATE/gpu_floor_lv"; _flv=$_RF
+    gpu_ceiling; _ceil=$_GC
+    gpu_max_mhz 2>/dev/null;    _maxmhz=$_GMHZ
+    gpu_auto_floor_mhz 2>/dev/null; _autof=$_GAUTO
+    gpu_avail_node 2>/dev/null; _avnode=$_GAN
+
+    _aok=""; _atot=""
+    if [ -r "$STATE/.perf_n" ]; then
+        IFS=' ' read -r _aok _atot < "$STATE/.perf_n" 2>/dev/null
+    fi
+    _pnodes=0
+    if [ -f "$PERF_ORIG" ]; then
+        _pnodes=$(grep -c '^|' "$PERF_ORIG" 2>/dev/null)
+        is_num "$_pnodes" || _pnodes=0
+    fi
+
+    # 主盘与网络参数：内联探测，不起子进程
+    _dk=""
+    for _cand in "$SYS_ROOT/block/sda" "$SYS_ROOT/block/sdb" "$SYS_ROOT/block/sdc" \
+                 "$SYS_ROOT/block/sdd" "$SYS_ROOT/block/mmcblk0"; do
+        [ -d "$_cand/queue" ] || continue
+        _ro=""; _readf "$_cand/ro"; _ro=$_RF
+        [ "$_ro" = 1 ] && continue
+        _dk=$_cand; break
+    done
+    _ioq=""; _ra=""
+    if [ -n "$_dk" ]; then
+        _readf "$_dk/queue/scheduler";    _ioq=$_RF
+        _readf "$_dk/queue/read_ahead_kb"; _ra=$_RF
+    fi
+    # scheduler 文件形如 "[none] mq-deadline kyber"，方括号里才是当前值
+    case "$_ioq" in
+        *\[*\]*)
+            _ioq_pre=${_ioq#*\[}
+            _ioq=${_ioq_pre%%\]*} ;;
+        *) _ioq=$(printf '%s' "$_ioq" | tr -d '[]') ;;
+    esac
+    _cc=""; _readf "$PROC_SYS/net/ipv4/tcp_congestion_control"; _cc=$_RF
+    # 当前算法用 zram_current（内建 read + 方括号解析），不再把整个支持列表塞进 algo 字段
+    _zalgo=$(zram_current 2>/dev/null) || _zalgo=""
+
+    # 设备/内核信息预取一次
+    _dn=$(device_name); _dc=$(device_code)
+    _drel=$(getprop ro.build.version.release 2>/dev/null)
+    _dplat=$(getprop ro.board.platform 2>/dev/null)
+    _kern=$(uname -r 2>/dev/null)
+
+    # 全部走 _jq/_jn 写 JV（无子shell、无外部 printf），一次 printf 拼完
+    _jq "$MODULE_ID";         _j_id=$JV
+    _jq "${MODULE_VER:-}";    _j_ver=$JV
+    _jq "$_dn";  _j_dn=$JV
+    _jq "$_dc";  _j_dc=$JV
+    _jq "$_drel"; _j_drel=$JV
+    _jq "$_dplat"; _j_dplat=$JV
+    _jq "$_kern"; _j_kern=$JV
+    _jn "${C_ENABLE_SUSFS:-1}"; _j_susfs=$JV
+    case "${C_BORE_PROFILE:-default}" in default|'') _j_bore=0 ;; *) _j_bore=1 ;; esac
+    _jn "${C_ENABLE_GPU:-0}";   _j_gpu=$JV
+    _jn "${C_ENABLE_THERMAL:-1}"; _j_thermal=$JV
+    _jn "${C_ENABLE_INFO:-1}";  _j_info=$JV
+    _jn "${C_ENABLE_PERF:-0}";  _j_perf=$JV
+    _j_zram=0
+    case "${C_ENABLE_ZRAM_WB:-1}" in 0|'') _j_zramwb=0 ;; *) _j_zramwb=1 ;; esac
+    case "${C_FREQ_PROFILE:-default}" in default|'') _j_freq=0 ;; *) _j_freq=1 ;; esac
+    _jq "${C_FREQ_PROFILE:-default}"; _j_freqprof=$JV
+    _jn "${C_FREQ_CPUSET:-1}"; _j_freqcs=$JV
+    _jn "${C_ENABLE_TARGET_LOADS:-0}"; _j_ftl=$JV
+    # v1.7.0 智能调度增强开关（fast 轮询也要带，WebUI 用它渲染）
+    _jn "${C_ENABLE_SMART:-0}"; _j_smart=$JV
+    _jn "${C_SMART_BIND_THREADS:-0}"; _j_sbind=$JV
+    _j_ssweet=0; _j_sdaily=0
+    _nd=0; daemon_alive freq && _nd=1
+    _nmax7=""; [ -r /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq ] && read -r _nmax7 < /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq
+    _jn "$_nmax7"; _j_nmax7=$JV
+    _jq "default"; _z_algo_cfg=$JV
+    _jq "${C_SUSFS_RELEASE:-}"; _j_srel=$JV
+    _jq "${C_SUSFS_VERSION:-}"; _j_sver=$JV
+    _jq "${C_BORE_PROFILE:-default}"; _j_bprof=$JV
+    _jq "${C_GPU_GAME_FLOOR_MHZ:-0}"; _j_gfloor=$JV
+    _jq "${C_GPU_GAME_PKGS:-}"; _j_gpkgs=$JV
+    _jn "${C_GPU_POLL_SEC:-3}"; _j_gpoll=$JV
+    _jn "${C_GPU_RESTORE_DELAY:-8}"; _j_gdelay=$JV
+    _jn "${C_GPU_IDLE_POLL_SEC:-10}"; _j_gidle=$JV
+    _jn "${C_THERMAL_LIMIT_C:-78}"; _j_tlimit=$JV
+    _jn "${C_THERMAL_RELEASE_SEC:-20}"; _j_trel=$JV
+    _jn "${C_THERMAL_POLL_SEC:-5}"; _j_tpoll=$JV
+    _jn "$_t"; _j_temp=$JV
+    _jn "$_zr"; _j_zr=$JV
+    _jq "$_zalgo"; _j_zalgo=$JV
+    _jn "$_aok"; _j_aok=$JV
+    _jn "$_atot"; _j_atot=$JV
+    _jq "$_ioq"; _j_ioq=$JV
+    _jn "$_ra"; _j_ra=$JV
+    _jq "$_cc"; _j_cc=$JV
+    _jq "$_dk"; _j_dk=$JV
+    _jq "$CONF"; _j_conf=$JV
+    _jn "$_min_p"; _j_minp=$JV
+    _jn "$_max_p"; _j_maxp=$JV
+    _jn "$_cur"; _j_cur=$JV
+    _jn "$_fmin"; _j_fmin=$JV
+    _jn "$_fmax"; _j_fmax=$JV
+    _jq "$_gov"; _j_gov=$JV
+    _jq "$_busy"; _j_busy=$JV
+    _jn "$_idle"; _j_idle=$JV
+    _jn "$_flv"; _j_flv=$JV
+    _jn "$_ceil"; _j_ceil=$JV
+    _jn "$_maxmhz"; _j_maxmhz=$JV
+    _jn "$_autof"; _j_autof=$JV
+    _jq "$_avnode"; _j_avnode=$JV
+
+    printf '{"module":{"id":%s,"ver":%s},' "$_j_id" "$_j_ver"
+    printf '"device":{"model":%s,"code":%s,"android":%s,"platform":%s,"kernel":%s},' \
+        "$_j_dn" "$_j_dc" "$_j_drel" "$_j_dplat" "$_j_kern"
+    printf '"cfg":{"susfs":%s,"bore":%s,"gpu":%s,"thermal":%s,"info":%s,"perf":%s,"zram":%s,"zram_algo":%s,"zramwb":%s,"freq":%s,' \
+        "$_j_susfs" "$_j_bore" "$_j_gpu" "$_j_thermal" "$_j_info" "$_j_perf" "$_j_zram" "$_z_algo_cfg" "$_j_zramwb" "$_j_freq"
+    printf '"susfs_release":%s,"susfs_version":%s,"bore_profile":%s,' \
+        "$_j_srel" "$_j_sver" "$_j_bprof"
+    printf '"gpu_floor_mhz":%s,"gpu_pkgs":%s,"gpu_poll":%s,"gpu_delay":%s,"gpu_idle_poll":%s,' \
+        "$_j_gfloor" "$_j_gpkgs" "$_j_gpoll" "$_j_gdelay" "$_j_gidle"
+    printf '"thermal_limit":%s,"thermal_release":%s,"thermal_poll":%s,' \
+        "$_j_tlimit" "$_j_trel" "$_j_tpoll"
+    _j_ft=$(_freqtable_str | tr -d '\n')
+    printf '"smart":%s,"smart_bind":%s,"freqtable":"%s"},' \
+        "$_j_smart" "$_j_sbind" "$_j_ft"
+    printf '"gpu":{"present":%s,"susfs_bin":%s,"bore_ok":%s,"gpu_daemon":%s,"thermal_daemon":%s,' \
+        "$_gp" "$_ss" "$_sb" "$_sd" "$_st"
+    if [ "$_gp" = 1 ]; then
+        printf '"min_pwrlevel":%s,"max_pwrlevel":%s,"cur_freq":%s,"min_freq":%s,"max_freq":%s,' \
+            "$_j_minp" "$_j_maxp" "$_j_cur" "$_j_fmin" "$_j_fmax"
+        printf '"governor":%s,"busy":%s,"idle_timer":%s,' \
+            "$_j_gov" "$_j_busy" "$_j_idle"
+        printf '"floor_lv":%s,"ceiling":%s,"max_mhz":%s,"auto_floor_mhz":%s,"avail_node":%s,"levels":[%s]},' \
+            "$_j_flv" "$_j_ceil" "$_j_maxmhz" "$_j_autof" "$_j_avnode" "$_lvj"
+    else
+        printf '"min_pwrlevel":null,"max_pwrlevel":null,"cur_freq":null,"min_freq":null,"max_freq":null,'
+        printf '"governor":null,"busy":null,"idle_timer":null,"floor_lv":null,"ceiling":null,'
+        printf '"max_mhz":null,"auto_floor_mhz":null,"avail_node":null,"levels":[]},'
+    fi
+    printf '"thermal":{"temp":%s,"limit":%s,"ceiling":%s},' "$_j_temp" "$_j_tlimit" "$_j_ceil"
+    printf '"freq":{"enable":%s,"profile":%s,"cpuset":%s,"target_loads":%s,"daemon":%s,"p7_max":%s},' \
+        "$_j_freq" "$_j_freqprof" "$_j_freqcs" "$_j_ftl" "$_nd" "$_j_nmax7"
     # memcomp 状态（available/algo/stat 摘要 + 压缩比），供 WebUI 显示
     _mcr=null
     _mc_tiered=null; _mc_zlevel=null; _mc_codec='""'; _mc_sddc='""'; _mc_zms='""'
@@ -830,40 +1041,18 @@ case "${1:-}" in
         need_root
         case "${2:-}" in
             status)  memcomp_status ;;
-            set)
-                [ -n "${3:-}" ] || { echo "用法: tweaks memcomp set default|lz4|zstd|lz4kd"; exit 1; }
-                if [ "$3" = default ]; then
-                    conf_set MEMCOMP_COMPRESSOR default
-                    echo "memcomp -> 不接管（压缩器保持当前值）"
-                else
-                    memcomp_switch "$3" && { conf_set MEMCOMP_COMPRESSOR "$3"; echo "memcomp -> $3"; } || echo "切换失败（回读校验不符或内核未启用）"
-                fi
-                ;;
-            tiered)
+            proactive)
                 case "${3:-}" in
-                    0|1) if memcomp_tiered_set "$3"; then conf_set MEMCOMP_TIERED "$3"; echo "tiered -> $3"; else echo "设置失败（内核无 tiered 节点或写入被拒）"; fi ;;
-                    *)   echo "用法: tweaks memcomp tiered 0|1" ;;
-                esac ;;
-            zstd_level)
-                case "${3:-}" in
-                    1|2|3) if memcomp_zstd_level_set "$3"; then conf_set MEMCOMP_ZSTD_LEVEL "$3"; echo "zstd_level -> $3"; else echo "设置失败（内核无 zstd_level 节点或越界）"; fi ;;
-                    *)     echo "用法: tweaks memcomp zstd_level 1|2|3" ;;
-                esac ;;
-            sddc)
-                echo "SDDC 已停用（读回稳定性问题，等上游修复后再开放）"
-                return 1 ;;
-            zms)
-                case "${3:-}" in
-                    0|1) if memcomp_zms_set "$3"; then conf_set MEMCOMP_ZMS "$3"; echo "zms -> $3"; else echo "设置失败（内核无 zms 节点或写入被拒）"; fi ;;
-                    *)   echo "用法: tweaks memcomp zms 0|1" ;;
+                    0|1) if memcomp_proactive_set "$3"; then conf_set MEMCOMP_PROACTIVE "$3"; echo "proactive -> $3"; else echo "设置失败（内核无 proactive 节点或写入被拒）"; fi ;;
+                    *)   echo "用法: tweaks memcomp proactive 0|1" ;;
                 esac ;;
             zms_swap)
                 case "${3:-}" in
                     ''|*[!0-9]*) echo "用法: tweaks memcomp zms_swap <MB>（0=不建）" ;;
                     *)
                         conf_set MEMCOMP_ZMS_SWAP_MB "$3"
-                        if [ "$3" -eq 0 ]; then memcomp_zms_swap_down; echo "zms swap -> 关闭（已 swapoff）"
-                        else if memcomp_zms_swap_up; then echo "zms swap -> ${3}MB 已挂上"; else echo "swapon 失败，见 perf.log"; fi; fi ;;
+                        if [ "$3" -eq 0 ]; then memcomp_zms_swap_down; echo "swapfile -> 关闭（已 swapoff）"
+                        else if memcomp_zms_swap_up; then echo "swapfile -> ${3}MB 已挂上"; else echo "swapon 失败，见 perf.log"; fi; fi ;;
                 esac ;;
             *)       memcomp_status ;;
         esac
