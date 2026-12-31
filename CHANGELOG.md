@@ -2,6 +2,19 @@
 
 本文件记录 houji-bore-kernel 的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased] — 2026-12-31（模块 v1.19.0：分层压缩回归 + 前台事件防抖 + 配置迁移）
+
+### Added（新增）
+- 内核 0020：Pulse memcomp 底座补回分层压缩（直接回收 LZ4 / 后台 ZSTD）；模块 WebUI 与 CLI 恢复「分层压缩」开关（`tweaks memcomp tiered 0|1`）
+- 模块开机自动迁移清理旧配置键 `MEMCOMP_SDDC` / `MEMCOMP_COMPRESSOR`
+
+### Fixed（修复）
+- `fg` 事件守护只认 `resumeTopActivity` 终态，避免瞬态事件覆盖前台包名；`freq` 守护游戏退出滞后 20 秒，消除游戏档位反复切换
+- `tweaks memcomp status` 补换行，不再把压缩器与池状态粘在一起
+
+### Changed（变更）
+- 模块 v1.18.0 → v1.19.0（versionCode 11900）。
+
 ## [Unreleased] — 2026-12-31（模块 v1.18.0：memcomp 整体改用 Pulse Kernel 源码）
 
 ### Changed（变更）

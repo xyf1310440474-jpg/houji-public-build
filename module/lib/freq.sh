@@ -198,19 +198,26 @@ freq_daemon() {
     log freq "daemon start profile=$(cfg FREQ_PROFILE default) poll=$(cfg FREQ_POLL_SEC 2)s"
     freq_backup
     _ingame=0
+    _off_ticks=0
     while :; do
         freq_enabled || { sleep 5; continue; }
         if freq_is_game; then
+            _off_ticks=0
             if [ "$_ingame" = 0 ]; then
                 _ingame=1
                 freq_apply_freq game
                 freq_apply_tl game
             fi
         else
+            # 退出滞后：连续 20 秒非游戏才还原，避免瞬态事件导致反复切档
             if [ "$_ingame" = 1 ]; then
-                _ingame=0
-                freq_apply_freq normal
-                freq_apply_tl restore
+                _off_ticks=$((_off_ticks + 1))
+                if [ "$_off_ticks" -ge 10 ]; then
+                    _ingame=0
+                    _off_ticks=0
+                    freq_apply_freq normal
+                    freq_apply_tl restore
+                fi
             fi
         fi
         if screen_is_on; then

@@ -67,11 +67,13 @@ memcomp_status() {
         return 1
     fi
     echo -n "当前压缩器: "; memcomp_current 2>/dev/null || echo "?"
+    echo ""
     echo -n "池状态    : "; memcomp_stat 2>/dev/null | tr '\n' ' '; echo ""
     if [ -r "$MC_ROOT/proactive_enabled" ]; then
         echo "主动回收  : enabled=$(cat "$MC_ROOT/proactive_enabled" 2>/dev/null) owner=$(cat "$MC_ROOT/proactive_owner" 2>/dev/null) state=$(cat "$MC_ROOT/proactive_state" 2>/dev/null)"
     fi
     [ -r "$MC_ROOT/sync_batch" ] && echo "同步批量  : $(cat "$MC_ROOT/sync_batch" 2>/dev/null | tr '\n' ' ')"
+    [ -r "$MC_ROOT/tiered" ] && echo "分层压缩  : $(memcomp_tiered_get 2>/dev/null)"
     [ -r "$MC_ROOT/zstd_level" ] && echo "ZSTD 等级 : $(memcomp_zstd_level_get 2>/dev/null)"
     [ -r "$MC_ROOT/zms/enabled" ] && echo "ZMS       : enabled=$(cat "$MC_ROOT/zms/enabled" 2>/dev/null) written_mb=$(cat "$MC_ROOT/zms/lifetime_written_mb" 2>/dev/null)"
 }
@@ -101,6 +103,21 @@ memcomp_proactive_set() {
     return 0
 }
 
+memcomp_tiered_get() {
+    [ -r "$MC_ROOT/tiered" ] || return 1
+    IFS= read -r _v < "$MC_ROOT/tiered" || return 1
+    printf '%s' "$_v"
+}
+memcomp_tiered_set() {
+    case "${1:-}" in 0|1) ;; *) return 2 ;; esac
+    memcomp_available || return 2
+    [ -w "$MC_ROOT/tiered" ] || return 2
+    printf '%s' "$1" > "$MC_ROOT/tiered" 2>/dev/null || return 1
+    _v=$(memcomp_tiered_get 2>/dev/null) || _v=""
+    [ "$_v" = "$1" ] || return 1
+    log perf "memcomp: tiered -> $1"
+    return 0
+}
 memcomp_zstd_level_get() {
     [ -r "$MC_ROOT/zstd_level" ] || return 1
     IFS= read -r _v < "$MC_ROOT/zstd_level" || return 1
@@ -131,6 +148,7 @@ memcomp_apply_conf() {
     memcomp_available 2>/dev/null || return 0
     _mp=$(cfg MEMCOMP_PROACTIVE 1)
     [ "$_mp" = default ] || memcomp_proactive_set "$_mp" 2>/dev/null || true
+    memcomp_tiered_set "$(cfg MEMCOMP_TIERED 1)" 2>/dev/null || true
     memcomp_zstd_level_set "$(cfg MEMCOMP_ZSTD_LEVEL 2)" 2>/dev/null || true
     _mz=$(cfg MEMCOMP_ZMS 1)
     [ "$_mz" = default ] || memcomp_zms_set "$_mz" 2>/dev/null || true

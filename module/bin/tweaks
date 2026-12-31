@@ -73,6 +73,7 @@ houji-bore tweaks ${MODULE_VER:-?}
   tweaks freq daemon           手动启动 freq 守护（一般不用）
   tweaks memcomp status      查看 memcomp 压缩池状态
   tweaks memcomp proactive <0|1>  主动回收控制器（Pulse）开关
+  tweaks memcomp tiered <0|1>    分层压缩（直接回收 LZ4 / 后台 ZSTD）
   tweaks memcomp zstd_level <1-3> ZSTD 压缩等级
   tweaks memcomp zms <0|1>       ZMS 冷页回写开关
   tweaks f2fs-gc              v1.3: 触发 f2fs 紧急 GC 30 秒后恢复（建议息屏时用）
@@ -455,6 +456,7 @@ cmd_fast() {
 cmd_json() {
     # 整份配置一次读进变量：原来这里 20 多次 cfg()，每次一个 sed 子进程，
     # WebUI 每轮轮询都在为这些 fork 付账，页面自然卡。
+    conf_migrate
     conf_bulk
 
     _gp=0; gpu_present && _gp=1
@@ -651,7 +653,7 @@ EOF
         "$_j_freq" "$_j_freqprof" "$_j_freqcs" "$_j_ftl" "$_nd" "$_j_nmax7"
     # memcomp 状态（available/algo/stat 摘要 + 压缩比 + 主动回收 + ZMS），供 WebUI 显示
     _mcr=null
-    _mc_pro=null; _mc_pstate='""'; _mc_zlevel=null; _mc_zms='""'
+    _mc_pro=null; _mc_pstate='""'; _mc_tiered=null; _mc_zlevel=null; _mc_zms='""'
     if memcomp_available 2>/dev/null; then
         _j_mc_avail=1
         _jq "$(memcomp_current 2>/dev/null)"; _j_mc_algo=$JV
@@ -662,6 +664,7 @@ EOF
         _mv=""; _readf "$MC_ROOT/proactive_enabled"; _mv=$_RF; is_num "$_mv" && _mc_pro=$_mv
         _mv=""; _readf "$MC_ROOT/proactive_state"; _mv=$_RF
         [ -n "$_mv" ] && _jq "$_mv" && _mc_pstate=$JV
+        _mv=""; _readf "$MC_ROOT/tiered"; _mv=$_RF; is_num "$_mv" && _mc_tiered=$_mv
         _mv=""; _readf "$MC_ROOT/zstd_level"; _mv=$_RF; is_num "$_mv" && _mc_zlevel=$_mv
         _mcs=""
         for _mf in enabled daily_limit_mb lifetime_limit_mb lifetime_written_mb; do
@@ -680,8 +683,8 @@ EOF
         _j_mc_avail=0; _j_mc_algo='""'; _j_mc_stat='""'
     fi
     _mc_zswap=$(cfg MEMCOMP_ZMS_SWAP_MB 512); is_num "$_mc_zswap" || _mc_zswap=0
-    printf '"zram":{"ratio":%s,"algo":%s},"memcomp":{"available":%s,"algo":%s,"stat":%s,"ratio":%s,"proactive":%s,"pstate":%s,"zstd_level":%s,"zms":%s,"zms_swap_mb":%s},' \
-        "$_j_zr" "$_j_zalgo" "$_j_mc_avail" "$_j_mc_algo" "$_j_mc_stat" "$_mcr" "$_mc_pro" "$_mc_pstate" "$_mc_zlevel" "$_mc_zms" "$_mc_zswap"
+    printf '"zram":{"ratio":%s,"algo":%s},"memcomp":{"available":%s,"algo":%s,"stat":%s,"ratio":%s,"proactive":%s,"pstate":%s,"tiered":%s,"zstd_level":%s,"zms":%s,"zms_swap_mb":%s},' \
+        "$_j_zr" "$_j_zalgo" "$_j_mc_avail" "$_j_mc_algo" "$_j_mc_stat" "$_mcr" "$_mc_pro" "$_mc_pstate" "$_mc_tiered" "$_mc_zlevel" "$_mc_zms" "$_mc_zswap"
     printf '"perf":{"ok":%s,"total":%s,"nodes":%s,"sched":%s,"readahead":%s,"cc":%s,"disk":%s},' \
         "$_j_aok" "$_j_atot" "$_pnodes" "$_j_ioq" "$_j_ra" "$_j_cc" "$_j_dk"
     printf '"conf":%s}\n' "$_j_conf"
@@ -812,6 +815,11 @@ case "${1:-}" in
                 case "${3:-}" in
                     0|1) if memcomp_proactive_set "$3"; then conf_set MEMCOMP_PROACTIVE "$3"; echo "proactive -> $3"; else echo "设置失败（内核无 proactive 节点或写入被拒）"; fi ;;
                     *)   echo "用法: tweaks memcomp proactive 0|1" ;;
+                esac ;;
+            tiered)
+                case "${3:-}" in
+                    0|1) if memcomp_tiered_set "$3"; then conf_set MEMCOMP_TIERED "$3"; echo "tiered -> $3"; else echo "设置失败（内核无 tiered 节点或写入被拒）"; fi ;;
+                    *)   echo "用法: tweaks memcomp tiered 0|1" ;;
                 esac ;;
             zstd_level)
                 case "${3:-}" in

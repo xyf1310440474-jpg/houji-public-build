@@ -98,6 +98,17 @@ conf_set() {  # conf_set <KEY> <VALUE>
 # 一次性把整份配置读进 C_<KEY> 变量。
 # cfg() 每次调用都是一个 sed 子进程，JSON 接口原来要调二十多次 ——
 # 在手机上就是二十多次 fork，WebUI 每轮轮询都吃这个开销。
+# 迁移清理旧版 memcomp 键（Pulse 底座不再使用）
+conf_migrate() {
+    [ -f "$CONF" ] || return 0
+    grep -qE '^(MEMCOMP_SDDC|MEMCOMP_COMPRESSOR)=' "$CONF" || return 0
+    _mtmp="$CONF.migrate.$$"
+    grep -vE '^(MEMCOMP_SDDC|MEMCOMP_COMPRESSOR)=' "$CONF" > "$_mtmp" 2>/dev/null || return 0
+    mv -f "$_mtmp" "$CONF" 2>/dev/null || { rm -f "$_mtmp"; return 1; }
+    logmain "config 迁移：移除旧键 MEMCOMP_SDDC / MEMCOMP_COMPRESSOR"
+    return 0
+}
+
 conf_bulk() {
     [ -f "$CONF" ] || cp -f "$MODDIR/default.conf" "$CONF" 2>/dev/null
     [ -f "$CONF" ] || return 1
@@ -444,8 +455,10 @@ fg_pkg_get() {
 fg_events_daemon() {
     while :; do
         logcat -b events -s wm_set_resumed_activity 2>/dev/null | while IFS= read -r _ln; do
+            # 只认 resumeTopActivity 终态：realStartActivityLocked / SplashActivity /
+            # bringingFoundTaskToFront 等瞬态会覆盖包名，导致 freq 反复进出游戏档。
             case "$_ln" in
-                *'wm_set_resumed_activity: [0,'*)
+                *'wm_set_resumed_activity: [0,'*'resumeTopActivity'*)
                     _r=${_ln#*wm_set_resumed_activity: }
                     _r=${_r#*0,}
                     _p=${_r%%/*}

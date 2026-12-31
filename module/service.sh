@@ -6,6 +6,7 @@
 MODDIR=${0%/*}
 export MODDIR   # 供 watchdog.sh 子进程继承
 . "$MODDIR/lib/common.sh"
+conf_migrate
 
 load_conf
 

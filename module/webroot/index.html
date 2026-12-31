@@ -345,6 +345,11 @@ pre{
     <label class="sw"><input type="checkbox" id="sw-mc-proactive"><i></i></label>
     <span class="dim small">内存压力时主动回收冷页（Pulse memcomp proactive）</span>
   </div>
+  <div class="row" id="mc-tiered-row" style="margin-top:8px;flex-wrap:wrap;display:none">
+    <label class="dim small" style="min-width:96px">分层压缩</label>
+    <label class="sw"><input type="checkbox" id="sw-mc-tiered"><i></i></label>
+    <span class="dim small">直接回收走 LZ4、后台走 ZSTD</span>
+  </div>
   <div class="row" id="mc-zlevel-row" style="margin-top:8px;flex-wrap:wrap;display:none">
     <label class="dim small" style="min-width:96px">ZSTD 等级</label>
     <select id="mc-zstd-level" style="width:72px">
@@ -1064,6 +1069,10 @@ function render(d) {
   var mcProSw = $('#sw-mc-proactive');
   if (mcProRow) mcProRow.style.display = (mcOn && mc.proactive !== null && mc.proactive !== undefined) ? '' : 'none';
   if (mcProSw && mc.proactive !== null && mc.proactive !== undefined) setSwitch('#sw-mc-proactive', mc.proactive === 1);
+  var mcTieredRow = $('#mc-tiered-row');
+  var mcTieredSw = $('#sw-mc-tiered');
+  if (mcTieredRow) mcTieredRow.style.display = (mcOn && mc.tiered !== null && mc.tiered !== undefined) ? '' : 'none';
+  if (mcTieredSw && mc.tiered !== null && mc.tiered !== undefined) setSwitch('#sw-mc-tiered', mc.tiered === 1);
   var mcZRow = $('#mc-zlevel-row');
   var mcZSel = $('#mc-zstd-level');
   if (mcZRow) mcZRow.style.display = (mcOn && mc.zstd_level !== null && mc.zstd_level !== undefined) ? '' : 'none';
@@ -1412,6 +1421,16 @@ function bindSwitch() {
     if (T.busy) return;
     T.busy = true;
     tk('memcomp proactive ' + (mcPro.checked ? 1 : 0)).then(function (r) {
+      T.busy = false;
+      toast(lastLine(r.stdout) || lastLine(r.stderr) || '已切换');
+      refresh(true, true);
+    });
+  });
+  var mcT = $('#sw-mc-tiered');
+  if (mcT) mcT.addEventListener('change', function () {
+    if (T.busy) return;
+    T.busy = true;
+    tk('memcomp tiered ' + (mcT.checked ? 1 : 0)).then(function (r) {
       T.busy = false;
       toast(lastLine(r.stdout) || lastLine(r.stderr) || '已切换');
       refresh(true, true);
