@@ -42,6 +42,15 @@ fi
 
 logmain "==== service start v${MODULE_VER:-?} ===="
 
+# 开机清一次 fg 缓存：state/fg 是持久文件，重启后残留上次关机前的包名，
+# 而 fg_pkg_get 在 fg 守护活着时无条件信任它（不看时间戳）——若关机前在
+# 玩游戏，开机瞬间 freq/smart 会误进游戏档（压频+全系统绑核扫描），
+# 正好撞上开机最忙的时段，表现为「开机卡一会什么都动不了」。
+# 清掉后，fg 守护收到第一个 resumeTopActivity（桌面启动）才写入新包名，
+# 空窗期 freq_is_game=false / aether 不绑核，不干预。
+rm -f "$STATE/fg" 2>/dev/null
+logmain "已清空 fg 缓存（防重启残留误进游戏档）"
+
 # 性能调优是一次性写节点，不需要守护进程，service 阶段跑一遍就够
 if [ "$(cfg ENABLE_PERF 0)" = 1 ]; then
     . "$MODDIR/lib/perf.sh"

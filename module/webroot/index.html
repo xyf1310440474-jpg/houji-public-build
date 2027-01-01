@@ -141,7 +141,6 @@ input[type=range]::-webkit-slider-thumb{
 .tempbox{margin-bottom:2px}
 .tbar{height:8px;border-radius:99px;background:var(--card2);overflow:hidden;margin-top:8px}
 .tbar>i{display:block;height:100%;width:0;border-radius:99px;background:var(--ok);transition:width .35s,background .35s}
-#tempv{font-size:17px}
 
 /* 底栏 */
 /* 原来这里用 backdrop-filter:blur(14px)。Android WebView 上这玩意儿会强制
@@ -467,10 +466,6 @@ var DEMO_DATA = {
     susfs_release: '6.1.138-android14-11-g0c3d559bcd85-ab14529422',
     susfs_version: '#1 SMP PREEMPT Wed Dec  3 02:05:30 UTC 2025',
     bore_profile: 'default'
-  },
-      { lv: 2, hz: 800000000, mhz: 800 }, { lv: 3, hz: 700000000, mhz: 700 },
-      { lv: 4, hz: 600000000, mhz: 600 }, { lv: 5, hz: 500000000, mhz: 500 }
-    ]
   },
   freq: { enable: 0, profile: 'default', cpuset: 1, target_loads: 0, daemon: 0, p7_max: 2630400 },
   perf: { ok: 17, total: 19, nodes: 17, sched: 'none', readahead: 512, cc: 'bbr', disk: '/sys/block/sda' },
