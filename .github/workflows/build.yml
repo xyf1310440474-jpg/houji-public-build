@@ -1721,6 +1721,13 @@ jobs:
           for cfg in TCP_CONG_ADVANCED TCP_CONG_BBR TCP_CONG_CUBIC TCP_CONG_WESTWOOD; do
             set_config "CONFIG_$cfg" y
           done
+          # 被砍的经典算法显式 =n（否则回到 GKI 默认 =m，编译出 .ko 但 modules.bzl 无 module_outs → dist 报 "built but not copied"）
+          for cfg in TCP_CONG_BIC TCP_CONG_HTCP TCP_CONG_HSTCP TCP_CONG_HYBLA \
+            TCP_CONG_VEGAS TCP_CONG_NV TCP_CONG_SCALABLE TCP_CONG_LP \
+            TCP_CONG_VENO TCP_CONG_YEAH TCP_CONG_ILLINOIS TCP_CONG_DCTCP TCP_CONG_CDG; do
+            sed -i "/^CONFIG_${cfg}=/d; /^# CONFIG_${cfg} /d" "$DEFCONFIG"
+            echo "# CONFIG_${cfg} is not set" >> "$DEFCONFIG"
+          done
           if [ -n "$BBR3_PATCH" ]; then
             set_config CONFIG_TCP_CONG_BBR3 y
             set_config CONFIG_DEFAULT_BBR3 y
